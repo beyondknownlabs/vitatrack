@@ -1,7 +1,7 @@
 :root {
   color-scheme: dark;
-  --bg:#0f1719; --surface:#1b282b; --surface-alt:#182124; --hover:#26363a; --line:#334247;
-  --text:#f1f5f6; --muted:#afbcc1; --accent:#52d4cf; --on-accent:#072822;
+  --bg:#101011; --surface:#202022; --surface-alt:#19191b; --hover:#2b2b2e; --line:#38383c;
+  --text:#f4f4f5; --muted:#bcbcc2; --accent:#52d4cf; --on-accent:#101011;
   --lime:#b5e851; --coral:#ffa184; --lavender:#c3affb; --amber:#ffc64b; --blue:#68c8f8; --rose:#ff8fa7;
   --shadow: 0 16px 40px #0003;
   font: 100%/1.55 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
