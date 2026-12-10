@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Activity, Archive, ArrowDownToLine, ArrowRight, CalendarDays, ChartNoAxesCombined, ChevronLeft, ChevronRight,
-  Droplets, Dumbbell, FileJson2, Flame, Footprints, HeartPulse, House, LockKeyhole, Moon, Plus, Settings2, Utensils } from 'lucide-react'
+  Droplets, Dumbbell, FileJson2, HeartPulse, House, LockKeyhole, Moon, Plus, Settings2, Utensils } from 'lucide-react'
 import example from '../docs/nutrition-example-v1.json'
 import { cleanupStages, db, defaults } from './core/db'
 import { localDay, shiftDay } from './core/common'
@@ -23,11 +23,37 @@ type Tab = typeof tabs[number][0]
 type Page = Tab | 'Settings' | 'Import' | 'Backup'
 type Quick = 'menu' | 'food' | 'water' | 'workout' | 'checkin' | 'demo'
 
-function GoalProgress({ metric, value, day, goals }: { metric: string; value?: number; day: string; goals: Goal[] }) {
-  const goal = goals.filter(row => row.metric === metric && row.date <= day).toSorted((a, b) => b.date.localeCompare(a.date))[0]
-  if (!goal) return null
-  return <div className="goal-progress"><span>{format(value, 0)} / {format(goal.value, 0)} goal</span>
-    {value !== undefined && <progress aria-label={metric + ' goal progress'} value={Math.min(value, goal.value)} max={goal.value} />}</div>
+function ActivityCard({ day, goals, metrics, showEnergy }: {
+  day: string; goals: Goal[]; metrics: Record<string, { value: number } | undefined>; showEnergy: boolean
+}) {
+  const items = [
+    { key: 'active', label: 'Active energy', unit: 'kcal', color: 'rose', radius: 49 },
+    { key: 'steps', label: 'Steps', unit: '', color: 'lime', radius: 36 },
+    { key: 'exercise', label: 'Exercise', unit: 'min', color: 'blue', radius: 23 },
+  ].filter(item => showEnergy || item.key !== 'active').map(item => ({
+    ...item, value: metrics[item.key]?.value,
+    goal: goals.filter(goal => goal.metric === item.key && goal.date <= day)
+      .toSorted((a, b) => b.date.localeCompare(a.date))[0]?.value,
+  }))
+  return <section className="card activity-card">
+    <h2>Daily activity</h2>
+    <div className="activity-layout">
+      <svg className="activity-rings" viewBox="0 0 112 112" aria-hidden="true">
+        {items.map(({ key, value, goal, color, radius }) => <g key={key} className={'ring-' + color}>
+          <circle className="ring-track" cx="56" cy="56" r={radius} />
+          {goal && value != null && value > 0 &&
+            <circle className="ring-value" cx="56" cy="56" r={radius} pathLength={100}
+              strokeDasharray={Math.min(100, value / goal * 100) + ' 100'} transform="rotate(-90 56 56)" />}
+        </g>)}
+      </svg>
+      <dl className="activity-metrics">{items.map(({ key, label, unit, value, goal, color }) =>
+        <div key={key} className={'ring-' + color}><dt>{label}</dt>
+          <dd>{format(value, 0)}{value != null && unit && <> <small>{unit}</small></>}</dd>
+          {goal != null && <span className="metric-goal">Goal {format(goal, 0)} {unit}</span>}
+        </div>)}</dl>
+    </div>
+    {!items.some(item => item.goal) && <p className="metric-goal">Set goals in Settings to track ring progress.</p>}
+  </section>
 }
 
 function App() {
@@ -67,6 +93,16 @@ function App() {
   const workoutLabel = latestManual && (!latestApple || latestManual.start > latestApple.start) ? latestManual.label :
     info?.notes.find(note => note.id === latestApple?.id)?.label ?? latestApple?.workout?.label
   const waterDiary = subtotal(entries, 'waterMl')
+  const dashboard = [...new Set([...settings.dashboard, ...defaults.dashboard])]
+    .filter(key => Object.hasOwn(cards, key) && !settings.hidden.includes(key))
+  const showEnergy = dashboard.includes('energy')
+  const showNutrition = dashboard.includes('nutrition')
+  const consumed = subtotal(entries, 'energyKcal').value
+  const burned = metrics.total?.value
+  const balance = consumed == null || burned == null ? null : consumed - burned
+  const diaryStatus = info?.nutritionDay?.date === date ? info.nutritionDay.status : undefined
+  const sleepMinutes = metrics.sleep?.value == null ? null : Math.round(metrics.sleep.value)
+  const needsImport = !info?.imported && !entries.length && !info?.manual.length
   const lastSaved = settings.lastSaved ? Date.parse(settings.lastSaved) : 0
   const backupDue = Date.now() - lastSaved > settings.reminderDays * 86_400_000
   const open = (next: Page) => { setPage(next); window.scrollTo(0, 0) }
@@ -117,39 +153,47 @@ function App() {
           <button className="icon-button" aria-label="Next day" onClick={() => setSelected(shiftDay(date, 1))}><ChevronRight size={20} /></button></div>
       </div>}
       {page === 'Today' && <>
-        <div className="page-heading today-heading"><div><h1>Today</h1><p>Your activity, nutrition and health at a glance.</p></div>
+        <div className="page-heading today-heading"><div><h1>Today</h1><p>Understand your health.</p></div>
           <button className="primary" onClick={() => setQuick('menu')}><Plus size={19} /> Quick log</button></div>
-        {(!info?.imported && !entries.length && !info?.manual.length) ? <section className="welcome">
-          <div className="welcome-content"><div className="welcome-icon"><HeartPulse size={26} /></div><h2>Start with your health data</h2>
-            <p>Import an Apple Health export or add a nutrition diary. VitaTrack keeps your records and analysis in this browser.</p>
-            <div className="actions"><button className="primary" onClick={() => openImport('apple')}><ArrowDownToLine size={18} /> Import Apple Health</button>
-              <button onClick={() => openImport('nutrition')}><FileJson2 size={18} /> Import nutrition</button></div>
+        <div className="grid three today-grid">{dashboard.map(key => {
+          if (key === 'activity') return <ActivityCard key={key} day={date} goals={info?.goals ?? []} metrics={metrics} showEnergy={showEnergy} />
+          if (key === 'energy' && showNutrition) return null
+          if (key === 'energy' || key === 'nutrition') return <section key={key} className="card nutrition-summary">
+            <h2><Utensils size={20} /> {key === 'energy' ? 'Energy' : showEnergy ? 'Nutrition & energy' : 'Nutrition'}</h2>
+            <dl className="nutrition-totals">
+              {showNutrition && <div className="consumed"><dt>Consumed</dt><dd>{format(consumed, 0)}{consumed != null && ' kcal'}</dd></div>}
+              {showEnergy && <div><dt>Burned</dt><dd>{format(burned, 0)}{burned != null && ' kcal'}</dd></div>}
+              {showEnergy && !dashboard.includes('activity') && <div><dt>Active energy</dt><dd>{format(metrics.active?.value, 0)}{metrics.active && ' kcal'}</dd></div>}
+            </dl>
+            {showNutrition && showEnergy && <div className="energy-balance">
+              <span>{date >= today || diaryStatus !== 'complete' || (metrics.total?.coverage ?? 0) < .9 ? 'Provisional energy balance' : 'Estimated energy balance'}</span>
+              <strong>{format(balance, 0)}{balance != null && ' kcal'}</strong>
+            </div>}
+            {showNutrition && <dl className="nutrition-macros">
+              {([['Protein', 'proteinG', 'blue'], ['Carbs', 'carbohydrateG', 'amber'], ['Fat', 'fatG', 'lavender']] as const).map(([label, nutrient, color]) => {
+                const value = subtotal(entries, nutrient).value
+                return <div key={nutrient} className={'macro-' + color}><dt>{label}</dt><dd>{format(value)}{value != null && ' g'}</dd></div>
+              })}
+            </dl>}
+          </section>
+          if (key === 'sleep') return <Tile key={key} label="Sleep" icon={<Moon />} tone="lavender"
+            value={sleepMinutes == null ? null : Math.floor(sleepMinutes / 60) + 'h ' + sleepMinutes % 60 + 'm'} />
+          if (key === 'heart') return <div key={key} className="heart-tiles">
+            <Tile label="Resting HR" icon={<HeartPulse />} tone="rose" value={metrics.restingHR?.value} unit="bpm" />
+            <Tile label="HRV" icon={<Activity />} tone="blue" value={metrics.hrv?.value} unit="ms" detail={metrics.hrv ? 'SDNN' : undefined} />
           </div>
-          <div className="pulse-art" aria-hidden="true"><div className="pulse-orbit orbit-one" /><div className="pulse-orbit orbit-two" /><div className="pulse-orbit orbit-three" /><HeartPulse strokeWidth={1.3} /></div>
-        </section> : <div className="notice status"><Activity size={18} /> <span>{date >= today ? 'Today’s records can be incomplete. ' : ''}Apple data through {info?.through ? new Date(info.through).toLocaleString() : 'unknown'} · Diary {info?.nutritionDay?.status ?? 'no coverage'}.</span></div>}
-        <div className="section-head dashboard-title"><div><h2>Daily overview</h2><p>{dateLabel(date)} · {settings.zone}</p></div>
-          <button onClick={() => open('Settings')}>Customize <ArrowRight size={16} /></button></div>
-        <div className="grid three today-grid">{[...new Set([...settings.dashboard, ...defaults.dashboard])].filter(key => Object.hasOwn(cards, key) && !settings.hidden.includes(key)).map(key => {
-          if (key === 'activity') return <Tile key={key} label="Steps" icon={<Footprints />} tone="lime" value={metrics.steps?.value} unit="steps"
-            detail={metrics.steps ? metrics.steps.sources.join(', ') : undefined}>
-            <GoalProgress metric="steps" value={metrics.steps?.value} day={date} goals={info?.goals ?? []} />
-            <div className="tile-sub"><span>Exercise</span><strong>{format(metrics.exercise?.value)} min</strong></div>
-            <GoalProgress metric="exercise" value={metrics.exercise?.value} day={date} goals={info?.goals ?? []} />
-          </Tile>
-          if (key === 'energy') return <Tile key={key} label="Active energy" icon={<Flame />} tone="coral" value={metrics.active?.value} unit="kcal"
-            detail={metrics.active ? metrics.active.sources.join(', ') : undefined}>
-            <GoalProgress metric="active" value={metrics.active?.value} day={date} goals={info?.goals ?? []} />
-            <div className="tile-sub"><span>Total energy</span><strong>{format(metrics.total?.value)} kcal</strong></div></Tile>
-          if (key === 'nutrition') return <Tile key={key} label="Nutrition" icon={<Utensils />} tone="amber" value={subtotal(entries, 'energyKcal').value} unit="kcal"
-            detail={info?.nutritionDay?.status ? info.nutritionDay.status + ' diary' : undefined}>
-            <div className="tile-sub"><span>Protein / Carbs / Fat</span><strong>{['proteinG','carbohydrateG','fatG'].map(metric => format(subtotal(entries, metric).value)).join(' / ')} g</strong></div></Tile>
-          if (key === 'sleep') return <Tile key={key} label="Sleep" icon={<Moon />} tone="lavender" value={metrics.sleep?.value} unit="min" detail={metrics.sleep ? 'Wake-up day · ' + metrics.sleep.sources.join(', ') : undefined} />
-          if (key === 'heart') return <Tile key={key} label="Resting heart rate" icon={<HeartPulse />} tone="rose" value={metrics.restingHR?.value} unit="bpm" detail={metrics.restingHR?.sources.join(', ')}>
-            <div className="tile-sub"><span>HRV SDNN</span><strong>{format(metrics.hrv?.value)} ms</strong></div></Tile>
           if (key === 'water') return <Tile key={key} label="Hydration" icon={<Droplets />} tone="blue" unit="mL" value={settings.hydration === 'diary' ? waterDiary.value : metrics.water?.value}
             detail={settings.hydration === 'diary' ? 'Diary water · ' + waterDiary.known + '/' + waterDiary.total + ' entries with a value' : 'Preferred source · Apple Health'} />
           return <Tile key={key} label="Latest workout" icon={<Dumbbell />} tone="lime" value={workoutLabel} detail={workoutLabel ? 'Open Fitness to review your workouts' : undefined} />
         })}</div>
+        {needsImport ? <section className="card form-card today-import">
+          <h3>Connect your records</h3>
+          <div className="actions">
+            <button onClick={() => openImport('apple')}><ArrowDownToLine size={18} /> Import Apple Health</button>
+            <button onClick={() => openImport('nutrition')}><FileJson2 size={18} /> Import nutrition</button>
+          </div>
+        </section> : <p className="today-coverage">{date >= today ? 'Today’s records may be incomplete. ' : ''}
+          Apple data through {info?.through ? new Date(info.through).toLocaleString() : 'unknown'} · Diary {diaryStatus ?? 'no coverage'}.</p>}
         <div className="grid two tools"><section className="card form-card"><h3><Archive size={20} /> Encrypted backup</h3>
           <p>{lastSaved ? 'Last confirmed saved ' + new Date(lastSaved).toLocaleDateString() : 'No external backup confirmed.'}{lastSaved && backupDue ? ' Backup reminder due.' : ''}</p>
           <button onClick={() => open('Backup')}>Backup Centre <ArrowRight size={17} /></button></section>
