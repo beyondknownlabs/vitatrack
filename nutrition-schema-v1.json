@@ -1,0 +1,1469 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "VitaTrack Nutrition Diary v1.0.0",
+  "description": "All nutrient amounts are for the consumed portion, never per 100 g. Missing or null means unknown; zero is a known zero. A partial import is never an implicit deletion.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "format": {
+      "const": "vitatrack.nutrition"
+    },
+    "schemaVersion": {
+      "const": "1.0.0"
+    },
+    "exportId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$"
+    },
+    "exportedAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "timeZone": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100
+    },
+    "source": {
+      "enum": [
+        "chatgpt",
+        "vitatrack",
+        "manual",
+        "other"
+      ]
+    },
+    "days": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/day"
+      },
+      "minItems": 1
+    }
+  },
+  "required": [
+    "format",
+    "schemaVersion",
+    "exportId",
+    "exportedAt",
+    "timeZone",
+    "source",
+    "days"
+  ],
+  "$defs": {
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "product_label",
+            "philippine_fct",
+            "usda_fdc",
+            "recipe_calculation",
+            "other_database",
+            "restaurant_data",
+            "rough_estimate",
+            "user_report"
+          ]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "referenceId": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https?://"
+        },
+        "notes": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "title"
+      ]
+    },
+    "quantity": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "amount": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "exclusiveMinimum": 0
+        },
+        "unit": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "massG": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "volumeMl": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "confidence": {
+          "enum": [
+            "measured",
+            "reported",
+            "estimated",
+            "unknown"
+          ]
+        },
+        "description": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "amount",
+        "unit",
+        "confidence"
+      ]
+    },
+    "nutrients": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "energyKcal": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "proteinG": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "carbohydrateG": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "fatG": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "saturatedFatG": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "monounsaturatedFatG": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "polyunsaturatedFatG": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "transFatG": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "fiberG": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "totalSugarsG": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "addedSugarsG": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "cholesterolMg": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "sodiumMg": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "potassiumMg": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "calciumMg": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "magnesiumMg": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "phosphorusMg": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "ironMg": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "zincMg": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "copperMg": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "manganeseMg": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "seleniumMcg": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "iodineMcg": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "vitaminAMcgRAE": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "vitaminCMg": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "vitaminDMcg": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "vitaminEMgAlphaTocopherol": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "vitaminKMcg": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "thiaminMg": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "riboflavinMg": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "niacinMgNE": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "pantothenicAcidMg": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "vitaminB6Mg": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "biotinMcg": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "folateMcgDFE": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "vitaminB12Mcg": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "cholineMg": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "omega3G": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "omega6G": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "waterMl": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "caffeineMg": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "alcoholG": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        }
+      },
+      "required": [
+        "energyKcal",
+        "proteinG",
+        "carbohydrateG",
+        "fatG"
+      ]
+    },
+    "entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "meal": {
+          "enum": [
+            "breakfast",
+            "lunch",
+            "dinner",
+            "snack",
+            "drink",
+            "other"
+          ]
+        },
+        "mealId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$"
+        },
+        "localTime": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9])?$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "kind": {
+          "enum": [
+            "food",
+            "beverage",
+            "supplement"
+          ]
+        },
+        "quantity": {
+          "$ref": "#/$defs/quantity"
+        },
+        "nutrients": {
+          "$ref": "#/$defs/nutrients"
+        },
+        "estimationMethod": {
+          "enum": [
+            "label_scaled",
+            "database_scaled",
+            "recipe_calculation",
+            "restaurant_data",
+            "rough_estimate",
+            "user_report",
+            "mixed",
+            "unknown"
+          ]
+        },
+        "confidence": {
+          "enum": [
+            "high",
+            "medium",
+            "low",
+            "unknown"
+          ]
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/source"
+          }
+        },
+        "notes": {
+          "type": "string"
+        },
+        "recipeId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$"
+        },
+        "nutrientOverrides": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "energyKcal": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "method": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "sourceIndex": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "notes": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "method"
+              ]
+            },
+            "proteinG": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "method": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "sourceIndex": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "notes": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "method"
+              ]
+            },
+            "carbohydrateG": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "method": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "sourceIndex": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "notes": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "method"
+              ]
+            },
+            "fatG": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "method": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "sourceIndex": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "notes": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "method"
+              ]
+            },
+            "saturatedFatG": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "method": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "sourceIndex": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "notes": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "method"
+              ]
+            },
+            "monounsaturatedFatG": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "method": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "sourceIndex": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "notes": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "method"
+              ]
+            },
+            "polyunsaturatedFatG": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "method": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "sourceIndex": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "notes": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "method"
+              ]
+            },
+            "transFatG": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "method": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "sourceIndex": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "notes": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "method"
+              ]
+            },
+            "fiberG": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "method": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "sourceIndex": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "notes": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "method"
+              ]
+            },
+            "totalSugarsG": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "method": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "sourceIndex": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "notes": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "method"
+              ]
+            },
+            "addedSugarsG": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "method": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "sourceIndex": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "notes": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "method"
+              ]
+            },
+            "cholesterolMg": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "method": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "sourceIndex": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "notes": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "method"
+              ]
+            },
+            "sodiumMg": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "method": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "sourceIndex": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "notes": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "method"
+              ]
+            },
+            "potassiumMg": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "method": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "sourceIndex": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "notes": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "method"
+              ]
+            },
+            "calciumMg": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "method": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "sourceIndex": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "notes": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "method"
+              ]
+            },
+            "magnesiumMg": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "method": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "sourceIndex": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "notes": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "method"
+              ]
+            },
+            "phosphorusMg": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "method": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "sourceIndex": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "notes": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "method"
+              ]
+            },
+            "ironMg": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "method": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "sourceIndex": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "notes": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "method"
+              ]
+            },
+            "zincMg": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "method": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "sourceIndex": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "notes": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "method"
+              ]
+            },
+            "copperMg": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "method": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "sourceIndex": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "notes": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "method"
+              ]
+            },
+            "manganeseMg": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "method": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "sourceIndex": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "notes": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "method"
+              ]
+            },
+            "seleniumMcg": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "method": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "sourceIndex": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "notes": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "method"
+              ]
+            },
+            "iodineMcg": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "method": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "sourceIndex": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "notes": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "method"
+              ]
+            },
+            "vitaminAMcgRAE": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "method": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "sourceIndex": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "notes": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "method"
+              ]
+            },
+            "vitaminCMg": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "method": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "sourceIndex": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "notes": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "method"
+              ]
+            },
+            "vitaminDMcg": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "method": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "sourceIndex": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "notes": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "method"
+              ]
+            },
+            "vitaminEMgAlphaTocopherol": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "method": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "sourceIndex": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "notes": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "method"
+              ]
+            },
+            "vitaminKMcg": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "method": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "sourceIndex": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "notes": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "method"
+              ]
+            },
+            "thiaminMg": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "method": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "sourceIndex": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "notes": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "method"
+              ]
+            },
+            "riboflavinMg": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "method": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "sourceIndex": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "notes": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "method"
+              ]
+            },
+            "niacinMgNE": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "method": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "sourceIndex": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "notes": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "method"
+              ]
+            },
+            "pantothenicAcidMg": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "method": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "sourceIndex": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "notes": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "method"
+              ]
+            },
+            "vitaminB6Mg": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "method": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "sourceIndex": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "notes": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "method"
+              ]
+            },
+            "biotinMcg": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "method": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "sourceIndex": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "notes": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "method"
+              ]
+            },
+            "folateMcgDFE": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "method": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "sourceIndex": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "notes": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "method"
+              ]
+            },
+            "vitaminB12Mcg": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "method": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "sourceIndex": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "notes": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "method"
+              ]
+            },
+            "cholineMg": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "method": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "sourceIndex": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "notes": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "method"
+              ]
+            },
+            "omega3G": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "method": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "sourceIndex": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "notes": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "method"
+              ]
+            },
+            "omega6G": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "method": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "sourceIndex": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "notes": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "method"
+              ]
+            },
+            "waterMl": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "method": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "sourceIndex": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "notes": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "method"
+              ]
+            },
+            "caffeineMg": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "method": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "sourceIndex": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "notes": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "method"
+              ]
+            },
+            "alcoholG": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "method": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "sourceIndex": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "notes": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "method"
+              ]
+            }
+          }
+        }
+      },
+      "required": [
+        "id",
+        "revision",
+        "meal",
+        "localTime",
+        "name",
+        "kind",
+        "quantity",
+        "nutrients",
+        "estimationMethod",
+        "confidence",
+        "sources"
+      ]
+    },
+    "tombstone": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "revision"
+      ]
+    },
+    "day": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "date": {
+          "type": "string",
+          "format": "date"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "status": {
+          "enum": [
+            "partial",
+            "complete"
+          ]
+        },
+        "entries": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/entry"
+          }
+        },
+        "deletedEntries": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/tombstone"
+          }
+        },
+        "notes": {
+          "type": "string"
+        },
+        "reportedTotals": {
+          "$ref": "#/$defs/nutrients"
+        }
+      },
+      "required": [
+        "date",
+        "revision",
+        "status",
+        "entries",
+        "deletedEntries"
+      ]
+    }
+  }
+}

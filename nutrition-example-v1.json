@@ -1,0 +1,84 @@
+{
+  "format": "vitatrack.nutrition",
+  "schemaVersion": "1.0.0",
+  "exportId": "demo-2026-12-10-01",
+  "exportedAt": "2026-12-10T12:00:00+08:00",
+  "timeZone": "Asia/Manila",
+  "source": "chatgpt",
+  "days": [
+    {
+      "date": "2026-12-10",
+      "revision": 1,
+      "status": "partial",
+      "entries": [
+        {
+          "id": "demo-20261210-001",
+          "revision": 1,
+          "meal": "breakfast",
+          "mealId": "demo-breakfast-20261210",
+          "localTime": "08:00",
+          "name": "Boiled eggs",
+          "kind": "food",
+          "quantity": {
+            "amount": 2,
+            "unit": "egg",
+            "massG": 100,
+            "confidence": "estimated",
+            "description": "Two large eggs, edible weight estimated"
+          },
+          "nutrients": {
+            "energyKcal": 155,
+            "proteinG": 12.6,
+            "carbohydrateG": 1.1,
+            "fatG": 10.6,
+            "fiberG": 0,
+            "sodiumMg": 124,
+            "vitaminDMcg": null
+          },
+          "estimationMethod": "rough_estimate",
+          "confidence": "medium",
+          "sources": [
+            {
+              "kind": "rough_estimate",
+              "title": "Illustrative generic egg estimate; not independently verified"
+            }
+          ],
+          "notes": "Synthetic example, not a logged meal."
+        },
+        {
+          "id": "demo-20261210-002",
+          "revision": 1,
+          "meal": "drink",
+          "localTime": "08:10",
+          "name": "Plain water",
+          "kind": "beverage",
+          "quantity": {
+            "amount": 250,
+            "unit": "ml",
+            "volumeMl": 250,
+            "confidence": "reported"
+          },
+          "nutrients": {
+            "energyKcal": 0,
+            "proteinG": 0,
+            "carbohydrateG": 0,
+            "fatG": 0,
+            "waterMl": 250,
+            "caffeineMg": 0,
+            "alcoholG": 0
+          },
+          "estimationMethod": "user_report",
+          "confidence": "high",
+          "sources": [
+            {
+              "kind": "user_report",
+              "title": "Synthetic example of reported water volume"
+            }
+          ]
+        }
+      ],
+      "deletedEntries": [],
+      "notes": "Fictional partial day for import testing only."
+    }
+  ]
+}
