@@ -1,0 +1,9 @@
+# Apple Health import
+
+Export All Health Data from the profile screen in Apple Health and save to Files. Select the untouched ZIP or a raw UTF-8 XML export. VitaTrack looks for a single path ending in `export.xml` and ignores routes, ECG, clinical data and user profiles. Dietary records and blood pressure are opt-in categories.
+
+Review date range, source names, normalized storage estimate, duplicates, overlapping intervals and potential revisions. The date filter includes intervals touching the requested dates and leaves originals intact. Unsupported or incompatible samples are counted and skipped. Apple attributes and supported nested workout statistics are read together.
+
+Size guards allow up to 256 MiB input, 512 MiB inflated XML, 4,096 ZIP entries, a 300:1 extraction ratio, one million XML record elements and bounded XML token size/depth. ZIP reads are capped at 8 MiB per directory/read request. The importer accepts Apple's inert inline DTD declarations and rejects external DTDs and entity declarations. A worker streams the input into staged batches of up to 400 records. Original ZIP/XML is never kept. The app uses browser quota enforcement and requests persistent storage when available.
+
+Reconciliation is optional and requires an explicit bounded date range, an observed matching source/type, a preview with no invalid records, and separate confirmation. The app keeps missing records by default and creates a snapshot before a confirmed removal. Cancellation or malformed content leaves the committed dataset intact. Expired staging journals are removed after 30 minutes on launch. Mobile storage and memory limits can be lower than the parser ceilings. Import a narrower range on desktop, verify an encrypted backup and restore on iPhone if the normalized dataset fits the backup limit.
