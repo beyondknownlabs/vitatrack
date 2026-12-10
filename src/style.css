@@ -206,3 +206,8 @@ dialog>p,dialog>section,dialog>.table-scroll { margin-bottom:.7rem; }
   .grid.three.today-grid { grid-template-columns:minmax(0,1fr) }
   .activity-card,.nutrition-summary { grid-column:span 1; padding:1rem }
 }
+
+@media (max-width:520px) {
+  .apple-date-range { display:grid; grid-template-columns:minmax(0,1fr); }
+  .apple-date-range input[type=date] { min-inline-size:0; max-inline-size:100%; }
+}

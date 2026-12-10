@@ -1,4 +1,5 @@
-import { BlobReader, ZipReader } from '@zip.js/zip.js'
+import { BlobReader, configure, ZipReader } from '@zip.js/zip.js/lib/zip-core-custom.js'
+import { Inflate } from 'pako'
 import { SaxesParser } from 'saxes'
 import { appleDate, canonical, dayStart, digest, now, uid, validDate } from './common'
 import { cumulative, metrics, normalize, sleepStages } from './apple-map'
@@ -135,6 +136,39 @@ const metadataKeys = new Set([
   'HKMetadataKeyTimeZone', 'HKTimeZone', 'HKMetadataKeyWorkoutBrandName', 'WorkoutBrandName',
 ])
 
+// Use the same bounded decoder on Safari and Chromium. The ZIP reader still
+// validates the entry's CRC and declared output size before the preview is saved.
+class AppleDeflateStream extends TransformStream<Uint8Array, Uint8Array> {
+  constructor(format: string) {
+    if (format !== 'deflate-raw') throw new Error('This ZIP uses an unsupported compression method.')
+    const decoder = new Inflate({ raw: true, chunkSize: 16 * 1024 })
+    let completed = false
+    let size = 0
+    super({
+      start(controller) {
+        decoder.onData = chunk => {
+          size += chunk.byteLength
+          if (size > APPLE_LIMITS.xmlBytes) throw new Error('ZIP exceeds the XML extraction limit.')
+          controller.enqueue(chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk))
+        }
+        decoder.onEnd = status => {
+          if (status !== 0) throw new Error('The compressed ZIP data is incomplete or damaged.')
+          completed = true
+        }
+      },
+      transform(chunk) {
+        if (completed || !decoder.push(chunk)) throw new Error('The compressed ZIP data is incomplete or damaged.')
+      },
+      flush() {
+        if (!completed) decoder.push(new Uint8Array(), true)
+        if (!completed) throw new Error('The compressed ZIP data is incomplete or damaged.')
+      },
+    })
+  }
+}
+
+configure({ chunkSize: 16 * 1024, DecompressionStreamFallback: AppleDeflateStream })
+
 class BoundedBlobReader extends BlobReader {
   override readUint8Array(index: number, length: number) {
     if (!Number.isSafeInteger(index) || !Number.isSafeInteger(length) || index < 0 || length < 0 || length > 8 * 1024 * 1024) {
@@ -148,16 +182,10 @@ async function streamArchive(file: Blob, write: (part: Uint8Array) => Promise<vo
   if (file.size > APPLE_LIMITS.fileBytes) throw new Error('File exceeds the 256 MiB import limit.')
   const signature = new Uint8Array(await file.slice(0, 4).arrayBuffer())
   if (signature[0] !== 0x50 || signature[1] !== 0x4b) {
-    const reader = file.stream().getReader()
-    try {
-      for (;;) {
-        signal.throwIfAborted()
-        const { value, done } = await reader.read()
-        if (done) break
-        await write(value)
-      }
-    } finally {
-      await reader.cancel()
+    const chunkSize = 64 * 1024
+    for (let offset = 0; offset < file.size; offset += chunkSize) {
+      signal.throwIfAborted()
+      await write(new Uint8Array(await file.slice(offset, offset + chunkSize).arrayBuffer()))
     }
     return
   }
@@ -190,7 +218,7 @@ async function streamArchive(file: Blob, write: (part: Uint8Array) => Promise<vo
         if (extracted > chosen!.uncompressedSize || extracted > APPLE_LIMITS.xmlBytes) throw new Error('ZIP size exceeds its declared bounds.')
         await write(part)
       },
-    }), { signal, checkSignature: true, useWebWorkers: false })
+    }), { signal, checkSignature: true, useWebWorkers: false, useCompressionStream: false })
     if (extracted !== chosen.uncompressedSize) throw new Error('ZIP content is incomplete.')
   } finally {
     await reader.close()
@@ -351,7 +379,7 @@ export async function stageApple(database: VitaDB, file: Blob, options: AppleOpt
     await database.journals.put({ id, updated: Date.now(), status: 'ready' })
     return preview
   } catch (error) {
-    await dropStage(database, id)
+    await dropStage(database, id).catch(() => { /* Expired staging is cleaned on startup. */ })
     throw error
   }
 }

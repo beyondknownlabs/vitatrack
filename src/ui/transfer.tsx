@@ -71,7 +71,7 @@ export function AppleImport({ settings }: { settings: Settings }) {
     <fieldset disabled={working || !!preview}><legend>Categories</legend><div className="checks">
       {categories.map(category => <label key={category}><input type="checkbox" checked={enabled.includes(category)} onChange={() => setEnabled(toggle(category, enabled))} />{category}</label>)}
     </div></fieldset>
-    <div className="range">
+    <div className="range apple-date-range">
       <label>From (optional)<input type="date" value={from} max={to || undefined} disabled={working || !!preview} onChange={event => setFrom(event.target.value)} /></label>
       <label>Through (optional)<input type="date" value={to} min={from || undefined} disabled={working || !!preview} onChange={event => setTo(event.target.value)} /></label>
     </div>
