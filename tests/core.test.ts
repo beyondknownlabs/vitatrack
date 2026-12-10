@@ -3,9 +3,9 @@ import { readFile } from 'node:fs/promises'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { BlobWriter, TextReader, ZipWriter } from '@zip.js/zip.js'
-import { VitaDB, defaults, readDataset } from '../src/core/db'
+import { VitaDB, defaults, dropStage, readDataset, withCommittedSamples } from '../src/core/db'
 import { appleDate, dayStart, instantFor, localDay, uid } from '../src/core/common'
-import { commitApple, stageApple } from '../src/core/apple'
+import { commitApple, recoverApplePreview, stageApple } from '../src/core/apple'
 import { aggregateMetric, pearson, summarize, workoutHeart } from '../src/core/aggregate'
 import { decryptBackup, makeBackup, planRestore, restoreBackup, validateDataset } from '../src/core/backup'
 import { commitNutrition, exportDays, nutrientKeys, parseNutrition, planNutrition, recipeServing, subtotal, type Decisions } from '../src/core/nutrition'
@@ -125,8 +125,20 @@ test('large synthetic XML and ZIP stream with cancellation before activation', (
   assert.equal(preview.added, 12_000)
   assert.equal(preview.overlaps, 0)
   assert.equal(await db.samples.count(), 0)
-  const commit = await commitApple(db, preview, signal())
+  const interruption = new AbortController()
+  await assert.rejects(commitApple(db, preview, interruption.signal, false, (_stage, prepared) => {
+    if (prepared >= 1200) interruption.abort()
+  }))
+  assert.equal(await db.samples.count(), 1200)
+  assert.equal(await withCommittedSamples(db, visible => db.samples.filter(visible).count()), 0)
+  assert.equal((await readDataset(db)).samples.length, 0)
+  const recovered = await recoverApplePreview(db, preview.id)
+  const commit = await commitApple(db, recovered, signal())
   assert.equal(commit.added, 12_000)
+  assert.equal(await withCommittedSamples(db, visible => db.samples.filter(visible).count()), 12_000)
+  assert.equal(await db.stage.count(), 0)
+  await dropStage(db, preview.id)
+  assert.equal(await db.samples.count(), 12_000)
 }))
 
 test('interval selection, sleep wake day, missing coverage, and DST transitions', async () => withDb(async db => {
@@ -328,4 +340,14 @@ test('failed snapshot quota leaves the existing dataset intact during replacemen
   } finally { table.add = add }
   assert.deepEqual(await readDataset(db), original)
   assert.equal(await db.snapshots.count(), 0)
+}))
+
+test('recovering a legacy Apple preview avoids reading the original file again', () => withDb(async db => {
+  const preview = await stageApple(db, new Blob([xml(record('StepCount', 'count', '42'))]), options, signal())
+  await db.journals.update(preview.id, { preview: undefined })
+  const recovered = await recoverApplePreview(db, preview.id)
+  assert.equal(recovered.recovered, true)
+  assert.equal(recovered.added, 1)
+  assert.equal((await commitApple(db, recovered, signal())).added, 1)
+  assert.equal((await db.samples.toArray())[0].value, 42)
 }))

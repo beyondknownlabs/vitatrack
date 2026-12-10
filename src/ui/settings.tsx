@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Archive, Shield, Target } from 'lucide-react'
 import { dayStart, localDay, now, shiftDay, uid, validZone } from '../core/common'
-import { db, defaults, persistentStores, snapshot } from '../core/db'
+import { assertNoPendingAppleSave, db, defaults, persistentStores, snapshot, withCommittedSamples } from '../core/db'
 import { cumulative, metrics } from '../core/apple-map'
 import { nutrientKeys } from '../core/nutrition'
 import type { Settings as Preferences } from '../core/model'
@@ -28,7 +28,7 @@ export function Settings({ settings, backup, imports, demo, updateReady, applyUp
   const [from, setFrom] = useState('')
   const [to, setTo] = useState('')
   const { value: goalHistory } = useData(() => db.goals.toArray(), [])
-  const { value: sources } = useData(async () => [...new Set((await db.samples.limit(3000).toArray()).map(row => row.source))].sort(), [])
+  const { value: sources } = useData(async () => [...new Set((await withCommittedSamples(db, visible => db.samples.filter(visible).limit(3000).toArray())).map(row => row.source))].sort(), [])
   async function run(task: () => Promise<void>, success = 'Saved on this device.') {
     setError(''); setStatus(''); setWorking(true)
     try { await task(); setStatus(success) }
@@ -110,7 +110,8 @@ export function Settings({ settings, backup, imports, demo, updateReady, applyUp
       <p>GitHub Pages projects under the same account can share an origin. Use a dedicated trusted origin for sensitive use and trust whoever controls the published app and updates. Sending diary details to ChatGPT happens separately and is optional.</p>
       <form className="stack" onSubmit={event => { event.preventDefault(); if (!window.confirm('Delete this Apple Health metric for the selected date range? A local snapshot will be created first.')) return
         void run(async () => {
-          await db.transaction('rw', [...persistentStores.map(name => db.table(name)), db.snapshots], async () => {
+          await db.transaction('rw', [...persistentStores.map(name => db.table(name)), db.snapshots, db.journals], async () => {
+            await assertNoPendingAppleSave(db)
             await snapshot(db)
             const count = await db.samples.where('[metric+start]').between([deleteMetric, dayStart(from, settings.zone)], [deleteMetric, dayStart(shiftDay(to, 1), settings.zone)], true, false).delete()
             await db.audit.add({ id: uid(), at: now(), item: deleteMetric, action: 'delete ' + count + ' records from ' + from + ' to ' + to })

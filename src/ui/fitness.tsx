@@ -2,7 +2,7 @@ import { useState, type FormEvent } from 'react'
 import { Activity, Flame, Plus, Timer } from 'lucide-react'
 import { aggregateMetric, currentVersions, groupBy, workoutHeart, type Daily } from '../core/aggregate'
 import { canonical, dayStart, instantFor, localDay, shiftDay, uid, zonedTime } from '../core/common'
-import { db } from '../core/db'
+import { db, withCommittedSamples } from '../core/db'
 import type { Annotation, ManualWorkout, Sample, Settings } from '../core/model'
 import { Bars, Empty, ErrorNote, format, MetricTable, Modal, Range, Tile, useData } from './shared'
 
@@ -71,7 +71,7 @@ const workoutDistance = (row: Session) => row.sample?.workout?.distanceKm ?? row
 function WorkoutDetail({ session, settings, daily, close, edit }: {
   session: Session; settings: Settings; daily: Daily; close: () => void; edit: () => void
 }) {
-  const { value: samples } = useData(() => db.samples.where('[metric+start]').between(['heartRate', session.start], ['heartRate', session.end], true, true).limit(50_000).toArray(), [], [session.id])
+  const { value: samples } = useData(() => withCommittedSamples(db, visible => db.samples.where('[metric+start]').between(['heartRate', session.start], ['heartRate', session.end], true, true).filter(visible).limit(50_000).toArray()), [], [session.id])
   const hr = session.sample ? workoutHeart(session.sample, samples, settings.zones) : undefined
   const distance = workoutDistance(session)
   const energy = workoutEnergy(session)
@@ -131,7 +131,7 @@ export function Fitness({ from, to, range, earliest, settings, daily, allDaily, 
   const min = dayStart(from, settings.zone)
   const max = dayStart(shiftDay(to, 1), settings.zone)
   const { value: records } = useData(async () => ({
-    imported: await db.samples.where('[metric+start]').between(['workout', min], ['workout', max], true, false).toArray(),
+    imported: await withCommittedSamples(db, visible => db.samples.where('[metric+start]').between(['workout', min], ['workout', max], true, false).filter(visible).toArray()),
     workouts: await db.workouts.where('start').between(min, max, true, false).toArray(),
     annotations: await db.annotations.toArray(),
   }), { imported: [], workouts: [], annotations: [] } as { imported: Sample[]; workouts: ManualWorkout[]; annotations: Annotation[] }, [min, max])
@@ -188,8 +188,8 @@ export function Fitness({ from, to, range, earliest, settings, daily, allDaily, 
     const values = days.flatMap(([date]) => (pickleDates.get(date) ?? []).map(minutes))
     return { label, value: sum(values) }
   })
-  const { value: hourly } = useData(() => db.samples.where('[metric+start]').between(['steps', dayStart(date, settings.zone) - 86_400_000],
-    ['steps', dayStart(shiftDay(date, 1), settings.zone)], true, false).limit(60_000).toArray(), [], [date, settings.zone])
+  const { value: hourly } = useData(() => withCommittedSamples(db, visible => db.samples.where('[metric+start]').between(['steps', dayStart(date, settings.zone) - 86_400_000],
+    ['steps', dayStart(shiftDay(date, 1), settings.zone)], true, false).filter(visible).limit(60_000).toArray()), [], [date, settings.zone])
   const hourFrom = dayStart(date, settings.zone)
   const hourThrough = dayStart(shiftDay(date, 1), settings.zone)
   const hours = []

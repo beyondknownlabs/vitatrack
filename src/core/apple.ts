@@ -3,7 +3,7 @@ import { Inflate } from 'pako'
 import { SaxesParser } from 'saxes'
 import { appleDate, canonical, dayStart, digest, now, uid, validDate } from './common'
 import { cumulative, metrics, normalize, sleepStages } from './apple-map'
-import { dropStage, persistentStores, snapshot, type Staged, type VitaDB } from './db'
+import { committedSampleFilter, dropStage, persistentStores, snapshot, type Staged, type VitaDB } from './db'
 import type { Sample, Statistic } from './model'
 
 export const APPLE_LIMITS = {
@@ -18,7 +18,7 @@ export interface ApplePreview {
   added: number; duplicates: number; conflicts: number; overlaps: number; invalid: number;
   unsupported: number; excluded: number; estimatedBytes: number;
   stale?: { id: string; source: string; type: string; start: number }[];
-  staleLimited?: boolean; baselineImport?: string;
+  staleLimited?: boolean; baselineImport?: string; recovered?: boolean;
 }
 export type AppleProgress = (stage: string, bytes: number, total: number) => void
 export interface AppleSource {
@@ -336,23 +336,25 @@ export async function stageApple(database: VitaDB, file: Blob | AppleSource, opt
         if (options.reconcile && observedTypes.size < 2000) observedTypes.add(sourceType(sample))
       }
       if (!batch.length) continue
-      await database.transaction('rw', database.stage, database.journals, database.samples, async () => {
+      await database.transaction('rw', database.stage, database.journals, database.samples, database.imports, async () => {
         const ids = batch.map(sample => sample.id)
         const keys = ids.map(key => id + ':' + key)
         const [staged, stored] = await Promise.all([
           database.stage.bulkGet(keys),
           hasPrior ? database.samples.bulkGet(ids) : Promise.resolve([]),
         ])
+        const visible = await committedSampleFilter(database)
         const storedIdentities = hasPrior ?
-          await database.samples.where('identity').anyOf([...new Set(batch.map(sample => sample.identity))]).uniqueKeys() : []
-        const knownIdentities = new Set(storedIdentities.filter(key => typeof key === 'string'))
+          await database.samples.where('identity').anyOf([...new Set(batch.map(sample => sample.identity))]).filter(visible).toArray() : []
+        const knownIdentities = new Set(storedIdentities.map(sample => sample.identity))
         const seenKeys = new Set<string>()
         const additions: Staged[] = []
         for (const [index, sample] of batch.entries()) {
           const key = keys[index]
           if (seenKeys.has(key) || staged[index]) { preview.duplicates++; continue }
           seenKeys.add(key)
-          if (stored[index]) {
+          const saved = stored[index]
+          if (saved && visible(saved)) {
             preview.duplicates++
             if (!options.reconcile) continue
           } else {
@@ -363,7 +365,7 @@ export async function stageApple(database: VitaDB, file: Blob | AppleSource, opt
               const intersects = (row: { start: number; end: number }) => row.start < sample.end && row.end > sample.start
               if (!previous && (recent.some(intersects) || (hasPrior &&
                   (await database.samples.where('[metric+start]').between([sample.metric, sample.start - 7 * 86_400_000],
-                    [sample.metric, sample.end], true, false).reverse().limit(32).toArray()).some(intersects)))) preview.overlaps++
+                    [sample.metric, sample.end], true, false).reverse().limit(32).toArray()).some(row => visible(row) && intersects(row))))) preview.overlaps++
               if (recent.length === 128) recent.shift()
               recent.push({ start: sample.start, end: sample.end })
               recentIntervals.set(sample.metric, recent)
@@ -413,8 +415,11 @@ export async function stageApple(database: VitaDB, file: Blob | AppleSource, opt
     signal.throwIfAborted()
     preview.sources = [...observedSources].sort()
     if (options.reconcile && preview.invalid === 0) {
-      const candidates = await database.samples.where('start').between(min, max, true, false).filter(row =>
-        !!row.batch && !row.summary && row.end < max && observedTypes.has(sourceType(row))).limit(20_001).toArray()
+      const candidates = await database.transaction('r', database.samples, database.imports, async () => {
+        const visible = await committedSampleFilter(database)
+        return database.samples.where('start').between(min, max, true, false).filter(row =>
+          visible(row) && !!row.batch && !row.summary && row.end < max && observedTypes.has(sourceType(row))).limit(20_001).toArray()
+      })
       preview.stale = []
       if (candidates.length > 20_000) preview.staleLimited = true
       else for (let index = 0; index < candidates.length; index += 200) {
@@ -434,7 +439,7 @@ export async function stageApple(database: VitaDB, file: Blob | AppleSource, opt
       }
       if (preview.staleLimited) preview.stale = []
     }
-    await database.journals.put({ id, updated: Date.now(), status: 'ready' })
+    await database.journals.put({ id, updated: Date.now(), status: 'ready', preview })
     return preview
   } catch (error) {
     await dropStage(database, id).catch(() => { /* Expired staging is cleaned on startup. */ })
@@ -442,42 +447,87 @@ export async function stageApple(database: VitaDB, file: Blob | AppleSource, opt
   }
 }
 
-export async function commitApple(database: VitaDB, preview: ApplePreview, signal: AbortSignal, removeMissing = false) {
-  const tables = removeMissing ? [...persistentStores.map(name => database.table(name)), database.snapshots, database.stage, database.journals] :
-    [database.samples, database.stage, database.journals, database.imports]
-  return database.transaction('rw', tables, async () => {
-    if ((await database.journals.get(preview.id))?.status !== 'ready') throw new Error('This preview expired. Please import the file again.')
-    let added = 0
-    let skipped = 0
-    let removed = 0
-    let stagedCount = 0
-    if (removeMissing) {
-      if (!preview.stale?.length || preview.staleLimited) throw new Error('There is no eligible reconciliation preview.')
-      if ((await database.imports.orderBy('at').last())?.id !== preview.baselineImport) throw new Error('Import history changed. Preview this archive again.')
-      await snapshot(database)
-      signal.throwIfAborted()
-      await database.samples.bulkDelete(preview.stale.map(row => row.id))
-      removed = preview.stale.length
-      await database.audit.add({ id: uid(), at: now(), item: preview.id, action: 'reconciled ' + removed + ' absent Apple records' })
+const SAVE_BATCH = 1200
+const LEASE_MS = 30_000
+
+export async function recoverApplePreview(database: VitaDB, id: string): Promise<ApplePreview> {
+  const journal = await database.journals.get(id)
+  if (!journal || !['ready', 'committing'].includes(journal.status)) throw new Error('This import is no longer available.')
+  if (journal.preview) return journal.preview
+  // A v1 preview still has verified records even if its UI summary was lost.
+  const count = await database.stage.where('batch').equals(id).count()
+  return { id, added: count, duplicates: 0, conflicts: 0, overlaps: 0, invalid: 0,
+    unsupported: 0, excluded: 0, estimatedBytes: 0, counts: {}, sources: [], recovered: true }
+}
+
+export async function commitApple(database: VitaDB, preview: ApplePreview, signal: AbortSignal, removeMissing = false,
+  progress: AppleProgress = () => {}) {
+  signal.throwIfAborted()
+  const id = preview.id
+  const token = uid()
+  const tables = [database.samples, database.stage, database.journals, database.imports]
+  const plan = await database.transaction('rw', tables, async () => {
+    const journal = await database.journals.get(id)
+    if (!journal || !['ready', 'committing'].includes(journal.status)) throw new Error('This preview expired. Please import the file again.')
+    if (journal.token && Date.now() - journal.updated < LEASE_MS) throw new Error('This import is already saving. Wait briefly before resuming it.')
+    if (await database.journals.where('status').anyOf('committing', 'discarding').filter(row => row.id !== id).first()) {
+      throw new Error('Resume or discard the other pending Apple Health save first.')
     }
-    let cursor = preview.id + ':'
+    if (removeMissing && (!preview.stale?.length || preview.staleLimited)) throw new Error('There is no eligible reconciliation preview.')
+    const total = await database.stage.where('batch').equals(id).count()
+    const state = journal.progress ?? { total, processed: 0, added: 0, duplicates: preview.duplicates - Math.max(0, total - preview.added) }
+    await database.journals.put({ ...journal, preview, token, updated: Date.now(), status: 'committing', progress: state })
+    return state
+  })
+  try {
+    progress('Saving records', plan.processed, plan.total)
     for (;;) {
       signal.throwIfAborted()
-      const batch = await database.stage.where('key').between(cursor, preview.id + ':~', false, false).limit(APPLE_LIMITS.batch).toArray()
-      if (!batch.length) break
-      const prior = await database.samples.bulkGet(batch.map(row => row.sample.id))
-      const fresh = batch.filter((_, index) => !prior[index]).map(row => row.sample)
-      await database.samples.bulkAdd(fresh)
-      stagedCount += batch.length
-      added += fresh.length
-      skipped += batch.length - fresh.length
-      cursor = batch.at(-1)!.key
+      const state = await database.transaction('rw', tables, async () => {
+        const journal = await database.journals.get(id)
+        if (journal?.token !== token || !journal.progress) throw new Error('This save was interrupted.')
+        const batch = await database.stage.where('batch').equals(id).limit(SAVE_BATCH).toArray()
+        if (!batch.length) return undefined
+        const prior = await database.samples.bulkGet(batch.map(row => row.sample.id))
+        const fresh = batch.filter((_, index) => !prior[index]).map(row => row.sample)
+        await database.samples.bulkAdd(fresh)
+        await database.stage.bulkDelete(batch.map(row => row.key))
+        signal.throwIfAborted()
+        const state = { total: journal.progress.total, processed: journal.progress.processed + batch.length,
+          added: journal.progress.added + fresh.length, duplicates: journal.progress.duplicates + batch.length - fresh.length }
+        await database.journals.put({ ...journal, progress: state, updated: Date.now() })
+        return state
+      })
+      if (!state) break
+      progress('Saving records', state.processed, state.total)
     }
-    signal.throwIfAborted()
-    skipped += preview.duplicates - Math.max(0, stagedCount - preview.added)
-    await database.imports.add({ id: preview.id, at: now(), kind: 'apple', added, skipped, through: preview.through })
-    await database.stage.where('batch').equals(preview.id).delete()
-    await database.journals.delete(preview.id)
-    return { added, skipped, removed }
-  })
+
+    const finalTables = removeMissing ? [...persistentStores.map(name => database.table(name)), database.snapshots, database.stage, database.journals] : tables
+    return await database.transaction('rw', finalTables, async () => {
+      const journal = await database.journals.get(id)
+      if (journal?.token !== token || !journal.progress || journal.progress.processed !== journal.progress.total) {
+        throw new Error('This save was interrupted before all records were prepared.')
+      }
+      let removed = 0
+      if (removeMissing) {
+        if ((await database.imports.orderBy('at').last())?.id !== preview.baselineImport) throw new Error('Import history changed. Resume without removing records.')
+        await snapshot(database)
+        signal.throwIfAborted()
+        await database.samples.bulkDelete(preview.stale!.map(row => row.id))
+        removed = preview.stale!.length
+        await database.audit.add({ id: uid(), at: now(), item: id, action: 'reconciled ' + removed + ' absent Apple records' })
+      }
+      signal.throwIfAborted()
+      const { added, duplicates: skipped } = journal.progress
+      // This small transaction is the visibility boundary for every prepared batch.
+      await database.imports.add({ id, at: now(), kind: 'apple', added, skipped, through: preview.through })
+      await database.journals.delete(id)
+      return { added, skipped, removed }
+    })
+  } catch (error) {
+    await database.transaction('rw', database.journals, async () => {
+      if ((await database.journals.get(id))?.token === token) await database.journals.update(id, { token: undefined, updated: Date.now() })
+    }).catch(() => { /* An expired lease can be resumed. */ })
+    throw error
+  }
 }

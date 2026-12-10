@@ -1,5 +1,5 @@
 import { appleDate, canonical, MAX_REVISION, now, uid, validDate, validZone } from './common'
-import { DATASET_BYTES_LIMIT, persistentStores, readDataset, snapshot, type StoreName, type VitaDB } from './db'
+import { assertNoPendingAppleSave, DATASET_BYTES_LIMIT, persistentStores, readDataset, snapshot, type StoreName, type VitaDB } from './db'
 import { metrics } from './apple-map'
 import { entryIssues } from './nutrition'
 import { validateDay, validateTombstone } from './generated/nutrition.js'
@@ -203,7 +203,8 @@ export async function restoreBackup(database: VitaDB, data: BackupData, mode: 'm
 } = {}) {
   validateDataset(data)
   if (mode === 'replace' && !options.confirmed) throw new Error('Confirm replacement before continuing.')
-  return database.transaction('rw', [...persistentStores.map(name => database.table(name)), database.snapshots], async () => {
+  return database.transaction('rw', [...persistentStores.map(name => database.table(name)), database.snapshots, database.journals], async () => {
+    await assertNoPendingAppleSave(database)
     const plan = mode === 'merge' ? await planRestore(database, data) : undefined
     if (plan && options.expected && canonical(plan) !== canonical(options.expected)) throw new Error('Local records changed. Verify and preview again.')
     options.signal?.throwIfAborted()

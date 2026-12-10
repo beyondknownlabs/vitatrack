@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Download, Printer, TrendingUp } from 'lucide-react'
 import { groupBy, pearson, type Daily, type MetricValue } from '../core/aggregate'
 import { dayStart, localDay, shiftDay } from '../core/common'
-import { db } from '../core/db'
+import { db, withCommittedSamples } from '../core/db'
 import type { Settings } from '../core/model'
 import { nutrientKeys, subtotal } from '../core/nutrition'
 import { downloadText, reportCsv, reportRows } from '../core/reports'
@@ -28,7 +28,7 @@ export function Insights({ daily, from, to, range, earliest, settings, through }
     const [days, items, imported, manual, checkins, notes] = await Promise.all([
       db.days.where('date').between(priorFrom, to, true, true).filter(row => row.status === 'complete').toArray(),
       db.items.where('date').between(priorFrom, to, true, true).toArray(),
-      db.samples.where('[metric+start]').between(['workout', start], ['workout', end], true, false).toArray(),
+      withCommittedSamples(db, visible => db.samples.where('[metric+start]').between(['workout', start], ['workout', end], true, false).filter(visible).toArray()),
       db.workouts.where('start').between(start, end, true, false).filter(row => !row.deleted).toArray(),
       db.checkins.where('date').between(priorFrom, to, true, true).filter(row => !row.deleted).toArray(),
       db.annotations.toArray(),

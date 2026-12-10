@@ -1,9 +1,9 @@
-import { commitApple, stageApple, type AppleOptions, type ApplePreview } from './apple'
+import { commitApple, recoverApplePreview, stageApple, type AppleOptions, type ApplePreview } from './apple'
 import { db, dropStage } from './db'
 import { workerAppleSource } from './apple-file'
 
 type Command = { kind: 'read'; port: MessagePort; size: number; options: AppleOptions; id: string } |
-  { kind: 'commit'; preview: ApplePreview; removeMissing?: boolean } | { kind: 'cancel'; id: string }
+  { kind: 'recover'; id: string } | { kind: 'commit'; preview: ApplePreview; removeMissing?: boolean } | { kind: 'cancel'; id: string }
 let cancellation = new AbortController()
 let operation: Promise<void> | undefined
 
@@ -11,7 +11,7 @@ function importError(error: unknown, saving: boolean) {
   const name = error && typeof error === 'object' && 'name' in error ? error.name : undefined
   switch (name) {
     case 'QuotaExceededError':
-      return 'This device ran out of browser storage. Try a shorter date range or fewer categories.'
+      return 'This device ran out of browser storage. Resume the pending save after freeing space, or discard it and use a shorter date range.'
     case 'NotReadableError':
     case 'NotFoundError':
     case 'InvalidStateError':
@@ -48,13 +48,17 @@ self.onmessage = ({ data }: MessageEvent<Command>) => {
   cancellation = new AbortController()
   operation = (async () => {
     try {
-      if (data.kind === 'read') {
+      if (data.kind === 'recover') {
+        const preview = await recoverApplePreview(db, data.id)
+        if (!cancellation.signal.aborted) self.postMessage({ kind: 'preview', preview })
+      } else if (data.kind === 'read') {
         const input = workerAppleSource(data.port, data.size, cancellation.signal)
         const preview = await stageApple(db, input, data.options, cancellation.signal,
           (stage, bytes, total) => self.postMessage({ kind: 'progress', stage, bytes, total }), data.id)
         if (!cancellation.signal.aborted) self.postMessage({ kind: 'preview', preview })
       } else {
-        const result = await commitApple(db, data.preview, cancellation.signal, data.removeMissing)
+        const result = await commitApple(db, data.preview, cancellation.signal, data.removeMissing,
+          (_stage, saved, total) => self.postMessage({ kind: 'saving', saved, total }))
         self.postMessage({ kind: 'committed', ...result })
       }
     } catch (error) {

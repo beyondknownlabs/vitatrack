@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client'
 import { Activity, Archive, ArrowDownToLine, ArrowRight, CalendarDays, ChartNoAxesCombined, ChevronLeft, ChevronRight,
   Droplets, Dumbbell, FileJson2, HeartPulse, House, LockKeyhole, Moon, Plus, Settings2, Utensils } from 'lucide-react'
 import example from '../docs/nutrition-example-v1.json'
-import { cleanupStages, db, defaults } from './core/db'
+import { cleanupStages, db, defaults, withCommittedSamples } from './core/db'
 import { localDay, shiftDay } from './core/common'
 import { subtotal } from './core/nutrition'
 import type { Goal } from './core/model'
@@ -70,16 +70,21 @@ function App() {
   const [notice, setNotice] = useState('')
   const [from, to] = period ?? [shiftDay(today, -6), today]
   const { value: info } = useData(async () => {
-    const [apple, last, first, workout, imported, manual, notes, goals, items, nutritionDay] = await Promise.all([
+    const [apple, last, [first, workout, imported], manual, notes, goals, items, nutritionDay] = await Promise.all([
       db.imports.filter(row => row.kind === 'apple' && row.through !== undefined).toArray(), db.imports.orderBy('at').last(),
-      db.samples.orderBy('start').first(), db.samples.where('[metric+start]').between(['workout', -Infinity], ['workout', Infinity]).last(),
-      db.samples.count(), db.workouts.filter(row => !row.deleted).toArray(), db.annotations.toArray(), db.goals.toArray(),
+      page === 'Import' ? [undefined, undefined, 0] as const : withCommittedSamples(db, visible => Promise.all([
+        db.samples.orderBy('start').filter(visible).first(),
+        db.samples.where('[metric+start]').between(['workout', -Infinity], ['workout', Infinity]).filter(visible).last(),
+        db.samples.count(),
+      ])),
+      db.workouts.filter(row => !row.deleted).toArray(), db.annotations.toArray(), db.goals.toArray(),
       db.items.where('date').equals(date).toArray(), db.days.get(date),
     ])
     return { through: apple.length ? Math.max(...apple.map(row => row.through!)) : undefined, last,
       first: first?.start, workout, imported, manual, notes, goals, items, nutritionDay }
-  }, undefined, [date])
-  const refresh = (info?.last?.id ?? '') + ':' + (info?.imported ?? 0)
+  }, undefined, [date, page === 'Import'])
+  const { value: savingApple } = useData(() => db.journals.where('status').anyOf('committing', 'discarding').count(), 0)
+  const refresh = (info?.last?.id ?? '') + ':' + (savingApple ? 'pending' : info?.imported ?? 0)
   const selection = useDaily(date, date, settings, refresh.length ? hashRefresh(refresh) : 0)
   const span = Math.round((Date.parse(to) - Date.parse(from)) / 86_400_000) + 1
   const analysisStart = span <= 3660 ? (['Insights','Fitness'].includes(page) ? shiftDay(from, -span) : from) : shiftDay(to, -3659)
@@ -102,7 +107,7 @@ function App() {
   const balance = consumed == null || burned == null ? null : consumed - burned
   const diaryStatus = info?.nutritionDay?.date === date ? info.nutritionDay.status : undefined
   const sleepMinutes = metrics.sleep?.value == null ? null : Math.round(metrics.sleep.value)
-  const needsImport = !info?.imported && !entries.length && !info?.manual.length
+  const needsImport = info?.first === undefined && !entries.length && !info?.manual.length
   const lastSaved = settings.lastSaved ? Date.parse(settings.lastSaved) : 0
   const backupDue = Date.now() - lastSaved > settings.reminderDays * 86_400_000
   const open = (next: Page) => { setPage(next); window.scrollTo(0, 0) }

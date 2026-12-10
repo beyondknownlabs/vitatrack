@@ -29,25 +29,22 @@ export function AppleImport({ settings }: { settings: Settings }) {
   const [working, setWorking] = useState(false)
   const [error, setError] = useState('')
   const [status, setStatus] = useState('')
+  const [saveProgress, setSaveProgress] = useState<{ saved: number; total: number }>()
+  const { value: pending } = useData(async () => {
+    const rows = await db.journals.where('status').anyOf('ready', 'committing').toArray()
+    return rows.toSorted((a, b) => Number(b.status === 'committing') - Number(a.status === 'committing') || b.updated - a.updated)[0]
+  }, undefined)
   useEffect(() => () => {
-    if (ref.current) {
-      const worker = ref.current
-      worker.postMessage({ kind: 'cancel', id: job.current })
-      worker.onmessage = event => {
-        if (event.data.kind === 'cancelled' || event.data.kind === 'error') {
-          filePort.current?.close()
-          worker.terminate()
-        }
-      }
-    }
+    filePort.current?.close()
+    ref.current?.terminate()
   }, [])
-  const start = () => {
-    if (!file || !enabled.length) return
+  const openWorker = (id: string, message: string) => {
     setError('')
     setWorking(true)
     setRemoveMissing(false)
-    setStatus('Opening export…')
-    job.current = uid()
+    setSaveProgress(undefined)
+    setStatus(message)
+    job.current = id
     const worker = new Worker(new URL('../core/apple.worker.ts', import.meta.url), { type: 'module' })
     ref.current = worker
     worker.onerror = () => {
@@ -59,6 +56,10 @@ export function AppleImport({ settings }: { settings: Settings }) {
     }
     worker.onmessage = ({ data }) => {
       if (data.kind === 'progress') setStatus(data.stage + (data.total > 0 ? ' · ' + format(data.bytes / data.total * 100, 0) + '%' : '…'))
+      if (data.kind === 'saving') {
+        setSaveProgress({ saved: data.saved, total: data.total })
+        setStatus(data.saved === data.total ? 'Finishing import…' : format(data.saved, 0) + ' of ' + format(data.total, 0) + ' records prepared')
+      }
       if (data.kind === 'preview') { filePort.current?.close(); setPreview(data.preview); setStatus(''); setWorking(false) }
       if (data.kind === 'error' || data.kind === 'committed' || data.kind === 'cancelled') {
         filePort.current?.close()
@@ -66,11 +67,17 @@ export function AppleImport({ settings }: { settings: Settings }) {
         setStatus(data.kind === 'committed' ? format(data.added, 0) + ' records saved · ' + format(data.skipped, 0) + ' duplicates skipped' + (data.removed ? ' · ' + data.removed + ' absent records removed' : '') :
           data.kind === 'cancelled' ? 'Import cancelled.' : '')
         setPreview(undefined)
+        setSaveProgress(undefined)
         setWorking(false)
         worker.terminate()
         ref.current = null
       }
     }
+    return worker
+  }
+  const start = () => {
+    if (!file || !enabled.length) return
+    const worker = openWorker(uid(), 'Opening export…')
     const channel = new MessageChannel()
     filePort.current = channel.port1
     serveAppleFile(channel.port1, file)
@@ -81,6 +88,18 @@ export function AppleImport({ settings }: { settings: Settings }) {
   return <section className="card form-card">
     <h3><HeartPulse /> Apple Health ZIP or XML</h3>
     <p>On iPhone, open Health, tap your profile, choose Export All Health Data, then save to Files. Select the ZIP or its export.xml here.</p>
+    {pending && !working && !preview && <div className="notice stack">
+      <p>A checked Apple Health import is saved on this device. You can continue without selecting the file again.</p>
+      <div className="actions">
+        <button className="primary" onClick={() => openWorker(pending.id, 'Opening saved preview…')
+          .postMessage({ kind: 'recover', id: pending.id })}>Resume pending import</button>
+        <button onClick={() => {
+          if (window.confirm('Discard this unfinished Apple Health import?')) {
+            openWorker(pending.id, 'Discarding pending records…').postMessage({ kind: 'cancel', id: pending.id })
+          }
+        }}>Discard pending import</button>
+      </div>
+    </div>}
     <input aria-label="Apple Health export" type="file" accept=".zip,.xml" disabled={working || !!preview} onChange={event => setFile(event.target.files?.[0])} />
     <fieldset disabled={working || !!preview}><legend>Categories</legend><div className="checks">
       {categories.map(category => <label key={category}><input type="checkbox" checked={enabled.includes(category)} onChange={() => setEnabled(toggle(category, enabled))} />{category}</label>)}
@@ -100,14 +119,15 @@ export function AppleImport({ settings }: { settings: Settings }) {
       onChange={event => setReconcile(event.target.checked)} />Review absent previously imported records in this date range</label>
     <ErrorNote error={error} />
     {status && <p className="notice" role="status">{status}</p>}
+    {saveProgress && saveProgress.total > 0 && <progress aria-label="Apple Health save progress" max={saveProgress.total} value={saveProgress.saved} />}
     {!working && !preview && <button className="primary" disabled={!file || !enabled.length || (!!from && !!to && from > to)} onClick={start}><Upload size={18} /> Preview import</button>}
     {preview && <>
       <div className="notice">
-        <strong>{preview.added} candidates · {preview.duplicates} exact duplicates</strong>
-        <p>{preview.conflicts} possible revisions · {preview.overlaps} likely overlaps · {preview.invalid} invalid · {preview.unsupported} unsupported · {preview.excluded} excluded</p>
+        <strong>{format(preview.added, 0)} {preview.recovered ? 'verified records ready to save' : 'candidates · ' + format(preview.duplicates, 0) + ' exact duplicates'}</strong>
+        {!preview.recovered && <><p>{preview.conflicts} possible revisions · {preview.overlaps} likely overlaps · {preview.invalid} invalid · {preview.unsupported} unsupported · {preview.excluded} excluded</p>
         <p>{preview.from === undefined ? 'No eligible records' : new Date(preview.from).toLocaleDateString()} {preview.through !== undefined && '– ' + new Date(preview.through).toLocaleDateString()} · Estimated {format(preview.estimatedBytes / 1048576)} MiB normalized storage</p>
         <p>{preview.sources.length ? 'Sources · ' + preview.sources.join(', ') : ''}</p>
-        <details><summary>Records by type</summary>{Object.entries(preview.counts).map(([key, count]) => <div key={key} className="wrap">{key} · {count}</div>)}</details>
+        <details><summary>Records by type</summary>{Object.entries(preview.counts).map(([key, count]) => <div key={key} className="wrap">{key} · {count}</div>)}</details></>}
       </div>
       <p>Possible revisions remain in the data with their provenance. Interval aggregation selects one contribution per segment. The original file stays in Files.</p>
       {preview.staleLimited && <p className="notice warning">Narrow the dates to preview absent records in smaller groups.</p>}
@@ -119,7 +139,7 @@ export function AppleImport({ settings }: { settings: Settings }) {
       <button className="primary" disabled={working} onClick={() => {
         if (removeMissing && !window.confirm('Remove the listed absent Apple Health records after taking a local snapshot?')) return
         setWorking(true)
-        setStatus('Saving atomically…')
+        setStatus('Preparing to save…')
         ref.current?.postMessage({ kind: 'commit', preview, removeMissing })
       }}>Confirm Apple Health import</button>
     </>}
