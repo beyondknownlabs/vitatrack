@@ -3,9 +3,13 @@ import { Activity, Flame, Plus, Timer } from 'lucide-react'
 import { aggregateMetric, currentVersions, energyCoverage, groupBy, workoutHeart, type Daily } from '../core/aggregate'
 import { canonical, dayStart, instantFor, localDay, shiftDay, uid, zonedTime } from '../core/common'
 import { EnergyExplanation } from './apple-quality'
+import { chartDate, dailyPoints } from '../core/chart'
+import { comparePeriods } from '../core/period'
+import { Chart } from './chart'
+import { PeriodCard, StatCard } from './stat-card'
 import { db, withCommittedSamples } from '../core/db'
 import type { Annotation, ManualWorkout, Sample, Settings } from '../core/model'
-import { Bars, Empty, ErrorNote, format, MetricTable, Modal, Range, Tile, useData } from './shared'
+import { Empty, ErrorNote, format, MetricTable, Modal, Range, Tile, useData } from './shared'
 
 interface Session { id: string; label: string; start: number; end: number; duration: number; sample?: Sample; manual?: ManualWorkout; annotation?: Annotation }
 const minutes = (event: Session) => event.duration
@@ -93,7 +97,10 @@ function WorkoutDetail({ session, settings, daily, close, edit }: {
       <tr><th>Matched HR coverage</th><td>{hr?.points.length ? format(hr.coverage * 100, 0) + '% · ' + hr.points.length + ' samples' : 'No matched samples'}</td></tr>
       <tr><th>Sleep ending on workout day</th><td>{format(daily[date]?.sleep?.value)} min</td></tr>
     </tbody></table></div>
-    {hr?.points.length ? <Bars label="Matched heart rate (bpm)" data={hr.points.map(point => ({ label: zonedTime(point.start, settings.zone), value: Number(point.value) }))} /> : null}
+    <Chart kind="line" unit="bpm" label="Matched heart rate" data={(hr?.points ?? []).map((point, i, points) => ({
+      label: zonedTime(point.start, settings.zone), time: point.start, value: Number(point.value),
+      gapBefore: i > 0 && point.start - points[i - 1].start > 60_000,
+    }))} />
     {settings.zones.length > 0 && hr && <section><h3>Estimated time in zones</h3>
       <p>Each matched sample holds until the next sample for gaps up to 60 seconds. Longer gaps and unmatched time are excluded.</p>
       <ul>{hr.zoneMinutes.map((time, index) => <li key={index}>Zone {index + 1} · {format(hr.coverage ? time : null)} min</li>)}</ul></section>}
@@ -113,9 +120,9 @@ function WorkoutDetail({ session, settings, daily, close, edit }: {
   </Modal>
 }
 
-export function Fitness({ from, to, range, earliest, settings, daily, allDaily, date, quickWorkout }: {
+export function Fitness({ from, to, range, earliest, settings, daily, allDaily, date, quickWorkout, configureGoals }: {
   from: string; to: string; range: (from: string, to: string) => void; earliest?: string; settings: Settings; daily: Daily;
-  allDaily: Daily; date: string; quickWorkout: () => void
+  allDaily: Daily; date: string; quickWorkout: () => void; configureGoals: () => void
 }) {
   const [section, setSection] = useState('Workouts')
   const [sort, setSort] = useState('Latest')
@@ -154,7 +161,9 @@ export function Fitness({ from, to, range, earliest, settings, daily, allDaily, 
     .toSorted((a, b) => sort === 'Longest' ? minutes(b) - minutes(a) : sort === 'Oldest' ? a.start - b.start : b.start - a.start)
   const selection = sessions.filter(row => selected.includes(row.id))
   const summaryRows = Object.entries(daily)
-  const steps = summaryRows.flatMap(([, row]) => row.steps ? [row.steps.value] : [])
+  const today = localDay(Date.now(), settings.zone)
+  const stepComparison = comparePeriods(allDaily, 'steps', from, to, today)
+  const stepStats = stepComparison.current
   const totalMinutes = pickleball.reduce((sum, row) => sum + minutes(row), 0)
   const knownEnergy = pickleball.filter(row => workoutEnergy(row) != null)
   const totalEnergy = knownEnergy.reduce((sum, row) => sum + workoutEnergy(row)!, 0)
@@ -169,15 +178,12 @@ export function Fitness({ from, to, range, earliest, settings, daily, allDaily, 
   const average = (rows: number[]) => rows.length ? rows.reduce((sum, val) => sum + val / rows.length, 0) : null
   const sum = (rows: number[]) => rows.length ? rows.reduce((a, b) => a + b, 0) : null
   const totalDays = Math.round((Date.parse(to) - Date.parse(from)) / 86_400_000) + 1
-  const previousFrom = shiftDay(from, -totalDays)
-  const previous = Object.entries(allDaily).filter(([date]) => date >= previousFrom && date < from)
-  const previousSteps = previous.flatMap(([, row]) => row.steps ? [row.steps.value] : [])
   const goalVersions = goals.filter(row => row.metric === 'steps').toSorted((a, b) => b.date.localeCompare(a.date))
   const goalDays = summaryRows.flatMap(([date, day]) => {
     const goal = goalVersions.find(row => row.date <= date)
-    return goal && day.steps ? [day.steps.value >= goal.value] : []
+    return date < today && goal && day.steps ? [day.steps.value >= goal.value] : []
   })
-  const weekdays = groupBy(summaryRows, ([date]) => new Date(date + 'T12:00:00Z').getUTCDay())
+  const weekdays = groupBy(summaryRows.filter(([date]) => date < today), ([date]) => new Date(date + 'T12:00:00Z').getUTCDay())
   const weekSeries = Array.from({ length: 7 }, (_, day) => {
     const rows = (weekdays.get(day) ?? []).flatMap(([, row]) => row.steps ? [row.steps.value] : [])
     const label = new Date(Date.UTC(2026, 0, 4 + day)).toLocaleDateString(undefined, { weekday: 'short', timeZone: 'UTC' })
@@ -187,19 +193,23 @@ export function Fitness({ from, to, range, earliest, settings, daily, allDaily, 
     shiftDay(date, -((new Date(date + 'T12:00:00Z').getUTCDay() + 6) % 7)))
   const pickleTrend = [...workload].map(([label, days]) => {
     const values = days.flatMap(([date]) => (pickleDates.get(date) ?? []).map(minutes))
-    return { label, value: sum(values) }
+    return { label, value: sum(values), partial: days.some(([date]) => date === today && pickleDates.has(date)) }
   })
-  const { value: hourly } = useData(() => withCommittedSamples(db, visible => db.samples.where('[metric+start]').between(['steps', dayStart(date, settings.zone) - 86_400_000],
-    ['steps', dayStart(shiftDay(date, 1), settings.zone)], true, false).filter(visible).limit(60_000).toArray()), [], [date, settings.zone])
+  const { value: hourly } = useData(() => section === 'Movement' ? withCommittedSamples(db, visible => db.samples.where('[metric+start]').between(['steps', dayStart(date, settings.zone) - 7 * 86_400_000],
+    ['steps', dayStart(shiftDay(date, 1), settings.zone)], true, false).filter(visible).limit(60_000).toArray()) : Promise.resolve([]), [], [date, settings.zone, section])
   const hourFrom = dayStart(date, settings.zone)
   const hourThrough = dayStart(shiftDay(date, 1), settings.zone)
   const hours = []
-  for (let at = hourFrom; at < hourThrough; at += 3_600_000) hours.push({ label: zonedTime(at, settings.zone), value: aggregateMetric(hourly, at, Math.min(at + 3_600_000, hourThrough), settings.priorities.steps ?? settings.priorities['*'])?.value })
+  for (let at = hourFrom; at < hourThrough; at += 3_600_000) {
+    const end = Math.min(at + 3_600_000, hourThrough)
+    const value = aggregateMetric(hourly, at, end, settings.priorities.steps ?? settings.priorities['*'])?.value
+    hours.push({ label: zonedTime(at, settings.zone), value, partial: value !== undefined && end > Date.now() })
+  }
   return <>
     <div className="page-heading"><h1>Fitness</h1><p>Explore activity, workouts and estimated expenditure.</p></div>
     <Range from={from} to={to} set={range} zone={settings.zone} earliest={earliest} />
-    <div className="segmented">{['Workouts', 'Pickleball', 'Movement', 'Energy'].map(tab => <button key={tab} aria-pressed={section === tab}
-      onClick={() => { setSection(tab); setFilter('') }}>{tab}</button>)}</div>
+    <nav className="segmented fitness-nav" aria-label="Fitness views">{['Workouts', 'Pickleball', 'Movement', 'Energy'].map(tab => <button key={tab} aria-pressed={section === tab}
+      onClick={() => { setSection(tab); setFilter('') }}>{tab}</button>)}</nav>
     {(section === 'Workouts' || section === 'Pickleball') && <>
       {section === 'Pickleball' && <><div className="grid three">
         <Tile label="Sessions" icon={<Activity />} tone="lime" value={pickleball.length || null} detail={pickleball.length ? pbDays.size + ' days with recorded sessions' : 'No recorded sessions'} />
@@ -209,10 +219,12 @@ export function Fitness({ from, to, range, earliest, settings, daily, allDaily, 
       </div><section className="card form-card"><h3>Pickleball workload</h3>
         <label>Group workload<select value={workloadWindow} onChange={event => setWorkloadWindow(event.target.value)}>
           <option value="week">Week</option><option value="month">Month</option></select></label>
-        <Bars label="Recorded pickleball minutes" data={pickleTrend} />
-        <p>{format(pickleball.length ? pickleball.reduce((max, row) => Math.max(max, minutes(row)), 0) : null)} min longest session · {pbDays.size} observed play days · {coveredWithoutWorkouts.length} covered days without a recorded workout.</p>
-        <p>Mean recorded session HR {format(average(avgHeart))} bpm ({avgHeart.length}/{pickleball.length} sessions) · Highest recorded session HR {format(maxHeart.length ? Math.max(...maxHeart) : null)} bpm ({maxHeart.length}/{pickleball.length} sessions).</p>
-        <p>Session details include source-matched heart rate, estimated zones and sleep ending on the workout date.</p></section></>}
+        <Chart kind="bar" unit="min" label="Recorded pickleball minutes" data={pickleTrend} />
+        <div className="stat-grid">
+          <StatCard label="Longest session" value={format(pickleball.length ? pickleball.reduce((max, row) => Math.max(max, minutes(row)), 0) : null) + ' min'} />
+          <StatCard label="Mean session HR" value={format(average(avgHeart)) + ' bpm'} detail={avgHeart.length ? avgHeart.length + ' sessions measured' : 'No recorded heart rate'} />
+          <StatCard label="Peak session HR" value={format(maxHeart.length ? Math.max(...maxHeart) : null) + ' bpm'} detail={maxHeart.length ? maxHeart.length + ' sessions measured' : 'No recorded heart rate'} />
+        </div></section></>}
       <section className="card form-card">
         <div className="section-head"><h2>Workout library</h2><button className="primary" onClick={quickWorkout}><Plus size={18} /> Workout</button></div>
         <div className="range"><label>Filter activity<input value={filter} onChange={event => setFilter(event.target.value)} /></label>
@@ -232,31 +244,49 @@ export function Fitness({ from, to, range, earliest, settings, daily, allDaily, 
     </>}
     {section === 'Movement' && <section className="card form-card">
       <h2>Steps and movement</h2>
-      <Bars label="Recorded steps by date" data={summaryRows.map(([label, row]) => ({ label, value: row.steps?.value }))} />
-      <p>{steps.length}/{totalDays} days with step data · Total {format(steps.length ? steps.reduce((a, b) => a + b, 0) : null, 0)} · Average {format(steps.length ? steps.reduce((a, b) => a + b, 0) / steps.length : null, 0)} · Best {format(steps.length ? Math.max(...steps) : null, 0)}</p>
-      <p>Prior equal period mean {format(average(previousSteps), 0)} steps ({previousSteps.length}/{totalDays} days) · Step goal reached on {goalDays.filter(Boolean).length}/{goalDays.length} observed days with a goal.</p>
+      <div className="stat-grid">
+        <StatCard label="Recorded steps" value={format(stepStats.total, 0)} detail="Completed days in this period" />
+        <PeriodCard label="Average steps per day" unit="steps" comparison={stepComparison} />
+        <StatCard label="Best day" value={format(stepStats.best, 0)} detail="Steps on a completed day" />
+        <StatCard label="Step goal" value={goalDays.length ? goalDays.filter(Boolean).length + ' / ' + goalDays.length : '—'}
+          detail={goalDays.length ? 'Measured days at goal' : goalVersions.length ? 'No measured days with an active goal in this period' :
+            <button onClick={configureGoals}>Set a step goal</button>} />
+      </div>
+      {today >= from && today <= to && <p>Today’s measurements are partial. Comparisons use completed days.</p>}
+      <Chart kind="bar" unit="steps" label="Recorded steps by date" data={dailyPoints(summaryRows, 'steps', today)} />
+      <Chart kind="bar" unit="min" label="Recorded exercise by date" data={dailyPoints(summaryRows, 'exercise', today)} />
       <div className="calendar">{summaryRows.slice(-42).map(([label, row]) => {
         const target = goalVersions.find(goal => goal.date <= label)
-        const hit = target && row.steps && row.steps.value >= target.value
-        return <div key={label} className={hit ? 'complete' : row.steps ? 'partial' : ''} aria-label={label + ' ' + format(row.steps?.value, 0) + ' steps' + (hit ? ', goal reached' : '')}>{label.slice(5)}<small>{format(row.steps?.value, 0)}{hit ? ' ✓' : ''}</small></div>
+        const hit = label < today && target && row.steps && row.steps.value >= target.value
+        return <div key={label} className={hit ? 'complete' : row.steps ? 'partial' : ''} aria-label={label + ' ' + format(row.steps?.value, 0) + ' steps' + (hit ? ', goal reached' : '')}>{chartDate(label)}<small>{format(row.steps?.value, 0)}{hit ? ' ✓' : ''}</small></div>
       })}</div>
-      <Bars label="Average steps by weekday" data={weekSeries} />
-      <Bars label={'Hourly steps · ' + date} data={hours} />
+      <Chart kind="bar" unit="steps" label="Average steps by weekday" data={weekSeries} />
+      <Chart kind="bar" unit="steps" label={'Hourly steps · ' + chartDate(date)} data={hours} />
       <MetricTable metrics={['steps','walkDistance','cycleDistance','flights','exercise','standHours','standMinutes','walkingSpeed','stepLength']} values={allDaily[date] ?? {}} units={settings.units} />
     </section>}
     {section === 'Energy' && <section className="card form-card">
       <h2>Energy expenditure</h2>
-      <p>{date} · {energyCoverage(allDaily[date] ?? {}, date, localDay(Date.now(), settings.zone))}</p>
+      <p>{chartDate(date)} · {energyCoverage(allDaily[date] ?? {}, date, today)}</p>
+      <div className="stat-grid">
+        {([['active', 'Active energy per day'], ['resting', 'Resting energy per day'], ['total', 'Total energy per day']] as const).map(([metric, label]) =>
+          <PeriodCard key={metric} label={label} unit="kcal" comparison={comparePeriods(allDaily, metric, from, to, today)} />)}
+      </div>
       <EnergyExplanation />
-      <Bars label="Active energy · kcal" data={summaryRows.map(([label, row]) => ({ label, value: row.active?.value }))} />
-      <Bars label="Resting energy · kcal" data={summaryRows.map(([label, row]) => ({ label, value: row.resting?.value }))} />
-      <Bars label="Total energy burned · kcal" data={summaryRows.map(([label, row]) => ({ label, value: row.total?.value }))} />
-      <p>Active energy on workout days {format(average(summaryRows.flatMap(([date, row]) => workDates.has(date) && row.active ? [row.active.value] : [])))} kcal · Covered days without workouts {format(average(coveredWithoutWorkouts.map(([, row]) => row.active.value)))} kcal.</p>
-      <p>Prior equal period active energy mean {format(average(previous.flatMap(([, row]) => row.active ? [row.active.value] : [])))} kcal.</p>
+      <Chart kind="bar" unit="kcal" label="Active energy" data={dailyPoints(summaryRows, 'active', today)} />
+      <Chart kind="bar" unit="kcal" label="Resting energy" data={dailyPoints(summaryRows, 'resting', today)} />
+      <Chart kind="bar" unit="kcal" label="Total energy burned" data={dailyPoints(summaryRows, 'total', today)} />
+      <div className="stat-grid">
+        <StatCard label="Active energy on workout days"
+          value={format(average(summaryRows.flatMap(([date, row]) => date < today && workDates.has(date) && row.active ? [row.active.value] : [])),0) + ' kcal'}
+          detail="Average on completed days with records" />
+        <StatCard label="Active energy on days without workouts"
+          value={format(average(coveredWithoutWorkouts.filter(([date]) => date < today).map(([, row]) => row.active.value)),0) + ' kcal'}
+          detail="Average on completed days with recorded coverage" />
+      </div>
       <MetricTable metrics={['active','resting','total']} values={allDaily[date] ?? {}} />
     </section>}
     {(section === 'Movement' || section === 'Energy') && <section className="card form-card">
-      <h3>Compare with Apple Health or Fitness</h3><p>Enter the totals displayed by Apple for the selected day ({date}). Differences may reflect sources, coverage, units or Apple’s aggregation.</p>
+      <h3>Compare with Apple Health or Fitness</h3><p>Enter the totals displayed by Apple for {chartDate(date)}. Differences may reflect sources, coverage, units or Apple’s aggregation.</p>
       <div className="range"><label>Apple steps<input type="number" min="0" value={manualSteps} onChange={event => setManualSteps(event.target.value)} /></label>
         <label>Apple active kcal<input type="number" min="0" value={manualEnergy} onChange={event => setManualEnergy(event.target.value)} /></label></div>
       <p>VitaTrack − Apple · Steps {format(manualSteps && allDaily[date]?.steps ? allDaily[date].steps.value - Number(manualSteps) : null)} · Active kcal {format(manualEnergy && allDaily[date]?.active ? allDaily[date].active.value - Number(manualEnergy) : null)}</p>

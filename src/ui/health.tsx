@@ -1,10 +1,12 @@
 import { useState, type FormEvent } from 'react'
 import { Activity, HeartPulse, Moon, Plus, Scale } from 'lucide-react'
 import { canonical, localDay, uid, zonedTime } from '../core/common'
+import { dailyPoints } from '../core/chart'
+import { Chart } from './chart'
 import { db } from '../core/db'
 import type { CheckIn, Settings } from '../core/model'
 import type { Daily } from '../core/aggregate'
-import { Bars, Empty, ErrorNote, format, MetricTable, Modal, Range, Tile, useData } from './shared'
+import { Empty, ErrorNote, format, MetricTable, Modal, Range, Tile, useData } from './shared'
 
 export function CheckInEditor({ date, existing, close }: { date: string; existing?: CheckIn; close: () => void }) {
   const [draft, setDraft] = useState(existing ?? { id: uid(), revision: 0, date })
@@ -45,7 +47,7 @@ export function Health({ date, settings, daily, selected, from, to, range, earli
   const { value: checks } = useData(() => db.checkins.where('date').between(from, to, true, true).reverse().filter(row => !row.deleted).toArray(), [], [from, to])
   const value = selected[date] ?? {}
   const time = (key: string) => value[key] ? zonedTime(value[key].value, settings.zone) : '—'
-  const values = (key: string) => Object.entries(daily).map(([label, row]) => ({ label, value: row[key]?.value }))
+  const values = (key: string) => dailyPoints(Object.entries(daily), key, localDay(Date.now(), settings.zone))
   const hasPressure = settings.bloodPressure || !!value.systolic || !!value.diastolic ||
     Object.values(daily).some(row => row.systolic || row.diastolic)
   const sleepKey = calendarSleep ? 'sleepCalendar' : 'sleep'
@@ -62,7 +64,7 @@ export function Health({ date, settings, daily, selected, from, to, range, earli
       <label className="check"><input type="checkbox" checked={calendarSleep} onChange={event => setCalendarSleep(event.target.checked)} />Split at calendar midnight</label>
       <Tile label="Recorded sleep" icon={<Moon />} tone="lavender" value={value[sleepKey]?.value} unit="min"
         detail={calendarSleep ? 'Calendar day ' + date : 'Wake-up day ' + date + ' · Bedtime ' + time('sleep:bedtime') + ' · Wake ' + time('sleep:wake')} />
-      <Bars label={'Sleep duration by ' + (calendarSleep ? 'calendar' : 'wake-up') + ' day (min)'} data={values(sleepKey)} />
+      <Chart kind="line" unit="min" label={'Sleep duration by ' + (calendarSleep ? 'calendar' : 'wake-up') + ' day'} data={values(sleepKey)} />
       <MetricTable metrics={[...sleepFields, ...(!calendarSleep ? ['sleep:naps','sleep:interruptions'] : []),'wristTemp','breathingDisturbances']} values={value} />
       <p>Wearable sleep stages are estimates. In-bed time can overlap other stages. Likely naps are recorded sleep clusters of up to two hours.</p>
     </section>}
@@ -70,22 +72,23 @@ export function Health({ date, settings, daily, selected, from, to, range, earli
       <div className="grid two"><Tile label="Resting heart rate" icon={<HeartPulse />} tone="rose" value={value.restingHR?.value} unit="bpm" />
         <Tile label="HRV SDNN" icon={<Activity />} tone="rose" value={value.hrv?.value} unit="ms"
           detail={hrvRows.length + ' prior days in selected range · Baseline mean ' + format(baseline) + ' ms'} /></div>
-      <Bars label="Resting heart rate (bpm)" data={values('restingHR')} />
-      <Bars label="HRV SDNN (ms)" data={values('hrv')} />
+      <Chart kind="line" unit="bpm" label="Resting heart rate" data={values('restingHR')} />
+      <Chart kind="line" unit="ms" label="HRV SDNN" data={values('hrv')} />
       <MetricTable metrics={['heartRate','restingHR','hrv','walkingHR','hrRecovery','respiratory','oxygen','vo2','breathingDisturbances']} values={value} />
     </section>}
     {section === 'Body' && <section className="card form-card">
       <Tile label="Weight" icon={<Scale />} tone="blue" unit={settings.units === 'imperial' ? 'lb' : 'kg'}
         value={value.weight ? value.weight.value * (settings.units === 'imperial' ? 2.20462262 : 1) : null}
         detail={'BMI with same-day recorded height and weight · ' + format(bmi)} />
-      <Bars label="Recorded weight (kg)" data={values('weight')} />
+      <Chart kind="line" unit={settings.units === 'imperial' ? 'lb' : 'kg'} label="Recorded weight" data={values('weight').map(point =>
+        ({ ...point, value: point.value == null ? undefined : point.value * (settings.units === 'imperial' ? 2.20462262 : 1) }))} />
       <MetricTable metrics={['weight','height','water','caffeine','alcohol']} values={value} units={settings.units} />
       <p>Water, caffeine and alcohol in this table are Apple Health observations. Diary totals are in Nutrition.</p>
     </section>}
     {section === 'Blood pressure' && hasPressure && <section className="card form-card">
       <h2>Recorded blood pressure</h2><p>Measurements come from Apple Health when available. VitaTrack does not estimate blood pressure or interpret readings.</p>
       <MetricTable metrics={['systolic','diastolic']} values={value} />
-      <Bars label="Systolic (mmHg)" data={values('systolic')} /><Bars label="Diastolic (mmHg)" data={values('diastolic')} />
+      <Chart kind="line" unit="mmHg" label="Systolic blood pressure" data={values('systolic')} /><Chart kind="line" unit="mmHg" label="Diastolic blood pressure" data={values('diastolic')} />
     </section>}
     {section === 'Check-ins' && <section className="card form-card">
       <div className="section-head"><h2>Daily check-ins</h2><button className="primary" onClick={checkin}><Plus size={18} /> Check in</button></div>

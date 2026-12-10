@@ -6,6 +6,7 @@ import example from '../docs/nutrition-example-v1.json'
 import { cleanupStages, db, defaults, withCommittedSamples } from './core/db'
 import { localDay, shiftDay } from './core/common'
 import { energyCoverage } from './core/aggregate'
+import { comparisonDates } from './core/period'
 import { subtotal } from './core/nutrition'
 import type { Goal } from './core/model'
 import { AppleDataDates, AppleQuality, EnergyExplanation } from './ui/apple-quality'
@@ -72,7 +73,7 @@ function App() {
   const [notice, setNotice] = useState('')
   const [from, to] = period ?? [shiftDay(today, -6), today]
   const { value: info } = useData(async () => {
-    const [apple, last, [first, workout, imported, latestMeasurement], manual, notes, goals, items, nutritionDay] = await Promise.all([
+    const [apple, last, [first, workout, imported, latestMeasurement], manual, notes, goals, items, nutritionDay, firstDiary, firstCheckIn] = await Promise.all([
       db.imports.orderBy('at').reverse().filter(row => row.kind === 'apple').toArray(), db.imports.orderBy('at').last(),
       page === 'Import' ? [undefined, undefined, 0, undefined] as const : withCommittedSamples(db, visible => Promise.all([
         db.samples.orderBy('start').filter(visible).first(),
@@ -82,17 +83,21 @@ function App() {
       ])),
       db.workouts.filter(row => !row.deleted).toArray(), db.annotations.toArray(), db.goals.toArray(),
       db.items.where('date').equals(date).toArray(), db.days.get(date),
+      db.days.orderBy('date').first(), db.checkins.orderBy('date').filter(row => !row.deleted).first(),
     ])
     return { through: latestMeasurement?.end, appleImports: apple.length, appleDuplicates: apple.reduce((sum, row) => sum + row.skipped, 0),
       lastAppleAt: apple[0]?.at, last,
-      first: first?.start, workout, imported, manual, notes, goals, items, nutritionDay }
+      first: first?.start, workout, imported, manual, notes, goals, items, nutritionDay, firstDiary: firstDiary?.date, firstCheckIn: firstCheckIn?.date }
   }, undefined, [date, page === 'Import'])
   const { value: savingApple } = useData(() => db.journals.where('status').anyOf('committing', 'discarding').count(), 0)
   const refresh = (info?.last?.id ?? '') + ':' + (savingApple ? 'pending' : info?.imported ?? 0)
   const selection = useDaily(date, date, settings, hashRefresh(refresh), page === 'Apple Quality')
-  const span = Math.round((Date.parse(to) - Date.parse(from)) / 86_400_000) + 1
-  const analysisStart = span <= 3660 ? (['Insights','Fitness'].includes(page) ? shiftDay(from, -span) : from) : shiftDay(to, -3659)
-  const analysis = useDaily(analysisStart, to, settings, hashRefresh(refresh))
+  const appleStart = info?.first === undefined ? undefined : localDay(info.first, settings.zone)
+  const suggestedStart = ['Insights', 'Fitness'].includes(page) ? comparisonDates(from, to, today).previousStart : from
+  const analysisStart = appleStart && suggestedStart < appleStart && suggestedStart < from ?
+    (appleStart < from ? appleStart : from) : suggestedStart
+  const periodPage = ['Fitness', 'Health', 'Insights'].includes(page)
+  const analysis = useDaily(periodPage ? analysisStart : date, periodPage ? to : date, settings, hashRefresh(refresh))
   const periodDaily = Object.fromEntries(Object.entries(analysis.daily).filter(([key]) => key >= from && key <= to))
   const metrics = selection.daily[date] ?? {}
   const entries = info?.items.flatMap(item => item.entry && item.date === date ? [item.entry] : []) ?? []
@@ -118,7 +123,10 @@ function App() {
   const open = (next: Page) => { setPage(next); window.scrollTo(0, 0) }
   const openImport = (kind: string) => { setImportKind(kind); open('Import'); void navigator.storage?.persist?.().catch(() => undefined) }
   const setRange = (a: string, b: string) => { setPeriod([a, b]); setSelected(b) }
-  const earliest = info?.first === undefined ? undefined : localDay(info.first, settings.zone)
+  const earliestManual = info?.manual.reduce<number | undefined>((start, row) => Math.min(start ?? Infinity, row.start), undefined)
+  const manualStart = earliestManual === undefined ? undefined : localDay(earliestManual, settings.zone)
+  const earliest = [appleStart, page === 'Health' ? info?.firstCheckIn : manualStart,
+    ...(page === 'Insights' ? [info?.firstDiary, info?.firstCheckIn] : [])].filter((day): day is string => day !== undefined).sort()[0]
   useEffect(() => {
     document.documentElement.dataset.theme = settings.theme
     document.documentElement.dataset.text = String(settings.textSize)
@@ -223,7 +231,7 @@ function App() {
             <button onClick={() => open('Insights')}>View insights <ArrowRight size={17} /></button></section></div>
       </>}
       {page === 'Fitness' && <Fitness settings={settings} from={from} to={to} range={setRange} earliest={earliest} date={date}
-        daily={periodDaily} allDaily={{ ...analysis.daily, ...selection.daily }} quickWorkout={() => setQuick('workout')} />}
+        daily={periodDaily} allDaily={{ ...analysis.daily, ...selection.daily }} quickWorkout={() => setQuick('workout')} configureGoals={() => open('Settings')} />}
       {page === 'Nutrition' && <Nutrition settings={settings} date={date} setDate={setSelected} daily={selection.daily}
         quickFood={() => setQuick('food')} importFood={() => openImport('nutrition')} />}
       {page === 'Health' && <Health date={date} settings={settings} daily={periodDaily} selected={selection.daily} from={from} to={to} range={setRange} earliest={earliest} checkin={() => setQuick('checkin')} />}

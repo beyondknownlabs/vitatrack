@@ -6,8 +6,11 @@ import { db } from '../core/db'
 import { commitNutrition, coreNutrients, entryIssues, envelope, exportDays, kinds, meals, nutrientKeys, planNutrition, recipeServing, scaleEntry, subtotal } from '../core/nutrition'
 import { downloadText } from '../core/reports'
 import type { DayMeta, Entry, Favourite, Item, Recipe, Settings } from '../core/model'
-import { energyCoverage, type Daily } from '../core/aggregate'
-import { askPlaintext, Bars, Empty, ErrorNote, format, metricLabel, Modal, Tile, useData } from './shared'
+import { chartKind, nutrientUnit } from '../core/chart'
+import { Chart } from './chart'
+import { StatCard } from './stat-card'
+import { energyCoverage, groupBy, type Daily } from '../core/aggregate'
+import { askPlaintext, Empty, ErrorNote, format, metricLabel, Modal, Range, Tile, useData } from './shared'
 
 export const emptyNutrients = () => Object.fromEntries(coreNutrients.map(key => [key, null]))
 const optionalNumber = (value: string) => value === '' ? undefined : Number(value)
@@ -253,8 +256,24 @@ export function Nutrition({ settings, date, setDate, daily, importFood, quickFoo
   const enough = meta?.status === 'complete' && expenditureCoverage === 'Complete daily coverage' && calories.known === entries.length
   const dates: string[] = []
   for (let day = first; day < last; day = shiftDay(day, 1)) dates.push(day)
-  const dailyTrend = dates.map(day => ({ label: day, value: completeOnly && diary.days.find(row => row.date === day)?.status !== 'complete' ? null :
-    subtotal(diary.items.flatMap(row => row.date === day && row.entry ? [row.entry] : []), trend).value }))
+  const [trendRange, setTrendRange] = useState<[string, string]>()
+  const [trendFrom, trendTo] = trendRange ?? [shiftDay(date, -6), date]
+  const { value: trendEarliest } = useData(async () => (await db.days.orderBy('date').first())?.date, undefined)
+  const { value: trendData } = useData(async () => ({
+    days: await db.days.where('date').between(trendFrom, trendTo, true, true).toArray(),
+    items: await db.items.where('date').between(trendFrom, trendTo, true, true).toArray(),
+  }), { days: [], items: [] } as { days: DayMeta[]; items: Item[] }, [trendFrom, trendTo])
+  const trendDays = new Map(trendData.days.map(day => [day.date, day.status]))
+  const trendItems = groupBy(trendData.items, item => item.date)
+  const dailyTrend = []
+  for (let day = trendFrom; day <= trendTo; day = shiftDay(day, 1)) {
+    const status = trendDays.get(day)
+    const recorded = (trendItems.get(day) ?? []).flatMap(row => row.entry ? [row.entry] : [])
+    const value = completeOnly && status !== 'complete' ? null : subtotal(recorded, trend).value
+    dailyTrend.push({ label: day, value, partial: value !== null && status !== 'complete' })
+  }
+  const knownTrend = dailyTrend.flatMap(row => row.value === null ? [] : [row.value])
+  const trendTotal = knownTrend.reduce((sum, n) => sum + n, 0)
   const groups = new Map<string, Item[]>()
   for (const item of active.toSorted((a, b) => (a.entry?.localTime ?? '99').localeCompare(b.entry?.localTime ?? '99'))) {
     const key = item.entry?.mealId ?? item.entry!.meal
@@ -346,12 +365,14 @@ export function Nutrition({ settings, date, setDate, daily, importFood, quickFoo
       })}</div>
       <div className="range"><label>Trend nutrient<select value={trend} onChange={event => setTrend(event.target.value)}>{nutrientKeys.map(key => <option key={key} value={key}>{metricLabel(key)}</option>)}</select></label>
         <label className="check"><input type="checkbox" checked={completeOnly} onChange={event => setCompleteOnly(event.target.checked)} />Complete days only</label></div>
-      <Bars label={metricLabel(trend) + ' · recorded subtotal'} data={dailyTrend} />
-      {(() => {
-        const known = dailyTrend.flatMap(row => row.value === null ? [] : [row.value])
-        const total = known.reduce((sum, n) => sum + n, 0)
-        return <p>{known.length}/{dailyTrend.length} days with eligible data · Total {format(known.length ? total : null)} · Average {format(known.length ? total / known.length : null)}</p>
-      })()}
+      <Range from={trendFrom} to={trendTo} set={(from, to) => setTrendRange([from, to])}
+        zone={settings.zone} earliest={trendEarliest} />
+      <Chart kind={chartKind(trend)} unit={nutrientUnit(trend)} label={metricLabel(trend) + ' · recorded subtotal'} data={dailyTrend} />
+      <div className="stat-grid">
+        <StatCard label="Days with eligible data" value={knownTrend.length + ' / ' + dailyTrend.length} />
+        <StatCard label="Recorded total" value={knownTrend.length ? format(trendTotal) + ' ' + nutrientUnit(trend) : '—'} />
+        <StatCard label="Daily average" value={knownTrend.length ? format(trendTotal / knownTrend.length) + ' ' + nutrientUnit(trend) : '—'} />
+      </div>
     </section>
     <Recipes date={date} settings={settings} />
     <section className="card form-card">

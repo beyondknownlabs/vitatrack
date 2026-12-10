@@ -117,32 +117,26 @@ export function MetricTable({ metrics, values, units = 'metric' }: { metrics: st
     })}</tbody></table></div>
 }
 
-export function Bars({ data, label }: { data: { label: string; value?: number | null }[]; label: string }) {
-  const known = data.flatMap(row => row.value == null ? [] : [row.value])
-  if (!known.length) return <Empty>No observations for {label.toLowerCase()} in this period.</Empty>
-  const max = Math.max(1, ...known)
-  const recent = data.slice(-42)
-  return <figure className="chart">
-    <figcaption>{label}</figcaption>
-    <div className="bars" aria-hidden="true">{recent.map((row, index) => <meter key={index} min={0} max={max} value={Math.max(0, row.value ?? 0)}
-      className={row.value == null ? 'gap' : ''} title={row.label + ' · ' + format(row.value)} />)}</div>
-    <div className="chart-axis"><span>{recent[0]?.label}</span><span>{recent.at(-1)?.label}</span></div>
-    <details><summary>Chart data</summary><div className="table-scroll chart-table"><table><thead><tr><th>Date or interval</th><th>Value</th></tr></thead>
-      <tbody>{data.map((row, index) => <tr key={index}><td>{row.label}</td><td>{format(row.value)}</td></tr>)}</tbody></table></div></details>
-  </figure>
-}
-
 export function Range({ from, to, set, zone, earliest }: { from: string; to: string; set: (from: string, to: string) => void; zone: string; earliest?: string }) {
   const today = localDay(Date.now(), zone)
-  return <div className="range">
-    <label>Period<select defaultValue="7" onChange={event => {
-      const n = event.target.value
-      if (n === 'custom') return
-      set(n === 'all' ? earliest ?? today : shiftDay(today, 1 - Number(n)), today)
-    }}><option value="1">Day</option><option value="7">Week</option><option value="30">30 days</option><option value="90">90 days</option>
-      <option value="365">Year</option><option value="all">All time</option><option value="custom">Custom</option></select></label>
-    <label>From<input type="date" value={from} max={to} onChange={event => event.target.value && event.target.value <= to && set(event.target.value, to)} /></label>
-    <label>Through<input type="date" value={to} min={from} onChange={event => event.target.value && event.target.value >= from && set(from, event.target.value)} /></label>
+  const [choiceOverride, setChoice] = useState<'all' | 'custom'>()
+  const days = ['1', '7', '30', '90', '365']
+  const matching = to === today && days.find(n => shiftDay(today, 1 - Number(n)) === from)
+  const preset = choiceOverride ?? (matching || (from === earliest && to === today ? 'all' : 'custom'))
+  return <div className="range chart-range">
+    <label>Period<select value={preset} onChange={event => {
+      const choice = event.target.value
+      setChoice(choice === 'all' || choice === 'custom' ? choice : undefined)
+      if (choice === 'custom') return
+      set(choice === 'all' ? earliest ?? today : shiftDay(today, 1 - Number(choice)), today)
+    }}><option value="1">Today</option><option value="7">7 days</option><option value="30">30 days</option>
+      <option value="90">90 days</option><option value="365">365 days</option><option value="all">All time</option><option value="custom">Custom</option></select></label>
+    <label>From<input type="date" value={from} max={to} onChange={event => {
+      if (event.target.value && event.target.value <= to) { setChoice('custom'); set(event.target.value, to) }
+    }} /></label>
+    <label>Through<input type="date" value={to} min={from} onChange={event => {
+      if (event.target.value && event.target.value >= from) { setChoice('custom'); set(from, event.target.value) }
+    }} /></label>
   </div>
 }
 

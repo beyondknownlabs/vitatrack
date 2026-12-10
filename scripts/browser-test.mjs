@@ -4,6 +4,7 @@ import { createReadStream, existsSync } from 'node:fs'
 import { stat, readFile } from 'node:fs/promises'
 import { resolve, sep } from 'node:path'
 import { chromium, devices, webkit } from 'playwright'
+import { auditCharts } from './chart-browser-checks.mjs'
 import { BlobWriter, TextReader, ZipWriter } from '@zip.js/zip.js'
 
 const root = resolve('dist')
@@ -39,7 +40,7 @@ const executablePath = process.env.VITATRACK_CHROMIUM || (existsSync('/usr/bin/c
 const testWebKit = process.argv.includes('--webkit-import')
 let browser
 try {
-  browser = testWebKit ? await webkit.launch() : await chromium.launch({ executablePath, args: ['--no-sandbox'] })
+  browser = testWebKit ? await webkit.launch({ executablePath: process.env.VITATRACK_WEBKIT }) : await chromium.launch({ executablePath, args: ['--no-sandbox'] })
   const context = await browser.newContext({ ...devices['iPhone 14'], acceptDownloads: true, timezoneId: 'Asia/Manila' })
   const page = await context.newPage()
   page.setDefaultTimeout(20_000)
@@ -120,21 +121,27 @@ try {
   await page.getByRole('main').getByRole('button', { name: 'Import Centre', exact: true }).click()
   await page.getByText('1 saved · 0 skipped', { exact: false }).waitFor()
   await context.setOffline(true)
+  await auditCharts(page)
+  await page.getByRole('button', { name: 'Nutrition JSON', exact: true }).click()
+  await page.getByLabel('Diary JSON', { exact: true }).fill(fixture)
+  await page.getByRole('button', { name: 'Validate and preview', exact: true }).click()
+  await page.getByText('1 days · 2 entries and deletions · 0 rejected').waitFor()
+  await page.getByRole('button', { name: 'Confirm diary import', exact: true }).click()
+  await page.getByText('2 diary changes saved.').waitFor()
+
+  await page.getByRole('navigation').getByRole('button', { name: 'Nutrition', exact: true }).click()
+  await page.getByLabel('Diary day', { exact: true }).fill('2026-12-10')
+  await page.getByText('Boiled eggs', { exact: true }).waitFor()
+  const chart = page.getByRole('figure', { name: /^Calories · recorded subtotal/ })
+  await chart.getByText('No measurements in this period.').waitFor()
+  await page.getByLabel('Complete days only').uncheck()
+  await chart.locator('svg[data-chart-kind="bar"]').waitFor()
+  await chart.getByRole('status').getByText('155 kcal', { exact: true }).waitFor()
   if (testWebKit) {
     assert.deepEqual(externalRequests, [])
     assert.deepEqual(errors, [])
-    console.log('Passed WebKit iPhone viewport: offline ZIP preview, commit, duplicate preview and cancellation.')
+    console.log('Passed WebKit iPhone viewport: offline ZIP import, populated and empty charts, missing and zero values, touch, date ranges, and both themes.')
   } else {
-    await page.getByRole('button', { name: 'Nutrition JSON', exact: true }).click()
-    await page.getByLabel('Diary JSON', { exact: true }).fill(fixture)
-    await page.getByRole('button', { name: 'Validate and preview', exact: true }).click()
-    await page.getByText('1 days · 2 entries and deletions · 0 rejected').waitFor()
-    await page.getByRole('button', { name: 'Confirm diary import', exact: true }).click()
-    await page.getByText('2 diary changes saved.').waitFor()
-
-    await page.getByRole('navigation').getByRole('button', { name: 'Nutrition', exact: true }).click()
-    await page.getByLabel('Diary day', { exact: true }).fill('2026-12-10')
-    await page.getByText('Boiled eggs', { exact: true }).waitFor()
     await page.getByRole('button', { name: 'Log food', exact: true }).click()
     const form = page.getByRole('dialog', { name: 'Log food or drink', exact: true })
     await form.getByLabel('Name', { exact: true }).fill('Synthetic offline meal')
