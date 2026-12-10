@@ -1,7 +1,8 @@
 import { useState, type FormEvent } from 'react'
 import { Activity, Flame, Plus, Timer } from 'lucide-react'
-import { aggregateMetric, currentVersions, groupBy, workoutHeart, type Daily } from '../core/aggregate'
+import { aggregateMetric, currentVersions, energyCoverage, groupBy, workoutHeart, type Daily } from '../core/aggregate'
 import { canonical, dayStart, instantFor, localDay, shiftDay, uid, zonedTime } from '../core/common'
+import { EnergyExplanation } from './apple-quality'
 import { db, withCommittedSamples } from '../core/db'
 import type { Annotation, ManualWorkout, Sample, Settings } from '../core/model'
 import { Bars, Empty, ErrorNote, format, MetricTable, Modal, Range, Tile, useData } from './shared'
@@ -244,10 +245,12 @@ export function Fitness({ from, to, range, earliest, settings, daily, allDaily, 
       <MetricTable metrics={['steps','walkDistance','cycleDistance','flights','exercise','standHours','standMinutes','walkingSpeed','stepLength']} values={allDaily[date] ?? {}} units={settings.units} />
     </section>}
     {section === 'Energy' && <section className="card form-card">
-      <h2>Energy expenditure</h2><p>Wearable energy is estimated. Workout energy is reported separately from daily active energy.</p>
+      <h2>Energy expenditure</h2>
+      <p>{date} · {energyCoverage(allDaily[date] ?? {}, date, localDay(Date.now(), settings.zone))}</p>
+      <EnergyExplanation />
       <Bars label="Active energy · kcal" data={summaryRows.map(([label, row]) => ({ label, value: row.active?.value }))} />
       <Bars label="Resting energy · kcal" data={summaryRows.map(([label, row]) => ({ label, value: row.resting?.value }))} />
-      <Bars label="Total recorded energy · kcal" data={summaryRows.map(([label, row]) => ({ label, value: row.total?.value }))} />
+      <Bars label="Total energy burned · kcal" data={summaryRows.map(([label, row]) => ({ label, value: row.total?.value }))} />
       <p>Active energy on workout days {format(average(summaryRows.flatMap(([date, row]) => workDates.has(date) && row.active ? [row.active.value] : [])))} kcal · Covered days without workouts {format(average(coveredWithoutWorkouts.map(([, row]) => row.active.value)))} kcal.</p>
       <p>Prior equal period active energy mean {format(average(previous.flatMap(([, row]) => row.active ? [row.active.value] : [])))} kcal.</p>
       <MetricTable metrics={['active','resting','total']} values={allDaily[date] ?? {}} />

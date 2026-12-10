@@ -13,29 +13,45 @@ export function groupBy<T, K>(values: T[], key: (value: T) => K) {
   return groups
 }
 
-export interface MetricValue { value: number; unit: string; samples: number; sources: string[]; coverage: number; estimated: boolean; conflicts: number; method: string }
+export interface MetricValue { value: number; unit: string; samples: number; sources: string[]; coverage: number; estimated: boolean; conflicts: number; method: string; activitySummary?: boolean }
 export type Daily = Record<string, Record<string, MetricValue>>
 const MINUTE = 60_000
 const DAY = 24 * 60 * MINUTE
 
 interface Interval { start: number; end: number; row: Sample }
-interface Segment { start: number; end: number; row: Sample; overlap: boolean }
-const sourceKey = (row: Sample) => row.source + (row.device ? ' · ' + row.device : '')
+interface Segment { start: number; end: number; row: Sample; overlap: boolean; crossSource: boolean; watchAndPhone: boolean }
+export const sourceKey = (row: Sample) => row.source + (row.device ? ' · ' + row.device : '')
 const rank = (row: Sample, priorities: string[]) => {
   const index = priorities.findIndex(source => source === row.source || source === sourceKey(row))
   return index < 0 ? priorities.length : index
 }
 
+function deviceClass(row: Sample) {
+  const label = sourceKey(row)
+  if (/\bapple\s+watch\b|\bwatch\d+(?:,\d+)?\b/i.test(label)) return 'watch'
+  if (/\biphone(?:\d+(?:,\d+)?)?\b/i.test(label)) return 'phone'
+  return 'other'
+}
+
+function comparePriority(a: Sample, b: Sample, priorities: string[]) {
+  const configured = rank(a, priorities) - rank(b, priorities)
+  if (configured) return configured
+  return Number(deviceClass(b) === 'watch') - Number(deviceClass(a) === 'watch')
+}
+
 export function currentVersions(rows: Sample[]) {
   const versions = new Map<string, number>()
   for (const row of rows) if (row.syncVersion) versions.set(row.identity, Math.max(row.syncVersion, versions.get(row.identity) ?? 0))
-  return rows.filter(row => !row.syncVersion || row.syncVersion === versions.get(row.identity))
+  return rows.filter(row => !versions.has(row.identity) || row.syncVersion === versions.get(row.identity))
 }
 
 function sweep(intervals: Interval[], priority: string[], sleep = false) {
   const events = intervals.flatMap(interval => [{ at: interval.start, interval, add: true }, { at: interval.end, interval, add: false }])
     .sort((a, b) => a.at - b.at || Number(a.add) - Number(b.add))
   const active = new Set<Interval>()
+  const sources = new Map<string, number>()
+  let watch = 0
+  let phone = 0
   const segments: Segment[] = []
   const specificity = (row: Sample) => row.value === 'in-bed' ? 2 : row.value === 'asleep' ? 1 : 0
   for (let i = 0; i < events.length;) {
@@ -44,25 +60,34 @@ function sweep(intervals: Interval[], priority: string[], sleep = false) {
       const event = events[i++]
       if (event.add) active.add(event.interval)
       else active.delete(event.interval)
+      const row = event.interval.row
+      const source = sourceKey(row)
+      const change = event.add ? 1 : -1
+      const count = (sources.get(source) ?? 0) + change
+      if (count) sources.set(source, count)
+      else sources.delete(source)
+      const device = deviceClass(row)
+      if (device === 'watch') watch += change
+      if (device === 'phone') phone += change
     }
     const next = events[i]?.at
     if (next === undefined || !active.size) continue
     const compare = (a: Sample, b: Sample) =>
       (sleep ? Number(a.value === 'in-bed') - Number(b.value === 'in-bed') : 0) ||
-      rank(a, priority) - rank(b, priority) ||
+      comparePriority(a, b, priority) ||
       (sleep ? specificity(a) - specificity(b) : 0) ||
       (b.syncVersion ?? 0) - (a.syncVersion ?? 0) ||
       (a.end - a.start) - (b.end - b.start) || a.source.localeCompare(b.source) || a.id.localeCompare(b.id)
     let chosen: Sample | undefined
     for (const item of active) if (!chosen || compare(item.row, chosen) < 0) chosen = item.row
-    segments.push({ start: at, end: next, row: chosen!, overlap: active.size > 1 })
+    segments.push({ start: at, end: next, row: chosen!, overlap: active.size > 1, crossSource: sources.size > 1, watchAndPhone: watch > 0 && phone > 0 })
   }
   return segments
 }
 
 export function aggregateMetric(rows: Sample[], start: number, end: number, priority: string[] = []): MetricValue | undefined {
   const filtered = currentVersions(rows).filter(row => typeof row.value === 'number' &&
-    (row.start === row.end ? row.start >= start && row.start < end : row.start < end && row.end > start))
+    (!cumulative.has(row.metric) || row.start === row.end ? row.start >= start && row.start < end : row.start < end && row.end > start))
   if (!filtered.length) return undefined
   const metric = filtered[0].metric
   const unit = filtered[0].unit
@@ -91,7 +116,7 @@ export function aggregateMetric(rows: Sample[], start: number, end: number, prio
     for (const [at, pointRows] of [...pointGroups].sort(([a], [b]) => a - b)) {
       while (segments[cursor] && segments[cursor].end <= at) cursor++
       if (segments[cursor]?.start <= at) { conflicts += pointRows.length; continue }
-      pointRows.sort((a, b) => rank(a, priority) - rank(b, priority) || a.id.localeCompare(b.id))
+      pointRows.sort((a, b) => comparePriority(a, b, priority) || a.id.localeCompare(b.id))
       const row = pointRows[0]
       used.add(row)
       value += Number(row.value)
@@ -100,7 +125,14 @@ export function aggregateMetric(rows: Sample[], start: number, end: number, prio
   } else {
     const instants = groupBy(filtered, row => row.start)
     for (const pointRows of instants.values()) {
-      const source = [...pointRows].sort((a, b) => rank(a, priority) - rank(b, priority) || sourceKey(a).localeCompare(sourceKey(b)))[0]
+      const source = [...pointRows].sort((a, b) => comparePriority(a, b, priority) ||
+        (b.syncVersion ?? 0) - (a.syncVersion ?? 0) || sourceKey(a).localeCompare(sourceKey(b)) || a.id.localeCompare(b.id))[0]
+      if (metric === 'restingHR') {
+        used.add(source)
+        value += Number(source.value)
+        conflicts += pointRows.length - 1
+        continue
+      }
       const seen = new Set<string>()
       for (const row of pointRows) {
         if (sourceKey(row) !== sourceKey(source) && row.end === source.end) continue
@@ -117,14 +149,14 @@ export function aggregateMetric(rows: Sample[], start: number, end: number, prio
   if (!used.size) return undefined
   return { value, unit, samples: used.size, sources: [...new Set([...used].map(sourceKey))],
     coverage: coverage / (end - start), estimated, conflicts, method: cumulative.has(metric) ? 'Source-prioritized intervals' :
-      ['weight', 'height'].includes(metric) ? 'Latest observation' : 'Sample mean' }
+      ['weight', 'height'].includes(metric) ? 'Latest observation' : metric === 'restingHR' ? 'Mean of distinct resting heart rate observations' : 'Sample mean' }
 }
 
 function sleepDaily(rows: Sample[], settings: Settings, daily: Daily) {
   const sleepRows = currentVersions(rows)
-  const segments = sweep(sleepRows.map(row => ({ row, start: row.start, end: row.end })), settings.priorities.sleep ?? [], true)
+  const segments = sweep(sleepRows.map(row => ({ row, start: row.start, end: row.end })), settings.priorities.sleep ?? settings.priorities['*'] ?? [], true)
   const inBed = sweep(sleepRows.filter(row => row.value === 'in-bed')
-    .map(row => ({ row, start: row.start, end: row.end })), settings.priorities.sleep ?? [], true)
+    .map(row => ({ row, start: row.start, end: row.end })), settings.priorities.sleep ?? settings.priorities['*'] ?? [], true)
   let inBedIndex = 0
   let cluster: Segment[] = []
   const flush = () => {
@@ -200,13 +232,14 @@ function sleepDaily(rows: Sample[], settings: Settings, daily: Daily) {
   flush()
 }
 
-export function summarize(rows: Sample[], from: string, to: string, settings: Settings): Daily {
+export function summarize(rows: Sample[], from: string, to: string, settings: Settings,
+  importedAt: ReadonlyMap<string, string> = new Map()): Daily {
   const daily: Daily = Object.create(null)
-  const sorted = rows.toSorted((a, b) => a.start - b.start)
+  const sorted = currentVersions(rows).sort((a, b) => a.start - b.start)
   let cursor = 0
   let active: Sample[] = []
   let start = dayStart(from, settings.zone)
-  const summaryRows = groupBy(currentVersions(rows.filter(row => row.summary)), row => row.summary!.date)
+  const summaryRows = groupBy(sorted.filter(row => row.summary), row => row.summary!.date)
   for (let date = from; date <= to; date = shiftDay(date, 1)) {
     const end = dayStart(shiftDay(date, 1), settings.zone)
     while (sorted[cursor]?.start < end) active.push(sorted[cursor++])
@@ -224,13 +257,18 @@ export function summarize(rows: Sample[], from: string, to: string, settings: Se
     }
     const summaries = summaryRows.get(date) ?? []
     if (summaries.length) {
-      const sample = summaries.toSorted((a, b) => (b.syncVersion ?? 0) - (a.syncVersion ?? 0) || a.id.localeCompare(b.id))[0]
-      for (const [metric, value, unit] of [
-        ['active', sample.summary!.activeKcal, 'kcal'], ['exercise', sample.summary!.exerciseMinutes, 'min'],
-        ['standHours', sample.summary!.standHours, 'h'],
+      for (const [metric, field, unit] of [
+        ['active', 'activeKcal', 'kcal'], ['exercise', 'exerciseMinutes', 'min'], ['standHours', 'standHours', 'h'],
       ] as const) {
-        if (value !== undefined) result[metric] = { value, unit, samples: 1, sources: [sample.source], coverage: 1, estimated: false,
-          conflicts: summaries.length - 1, method: 'Apple Activity Summary · Apple calendar date' }
+        const priority = settings.priorities[metric] ?? settings.priorities['*'] ?? []
+        const sample = summaries.filter(row => row.summary![field] !== undefined).toSorted((a, b) =>
+          comparePriority(a, b, priority) || (b.syncVersion ?? 0) - (a.syncVersion ?? 0) ||
+          (importedAt.get(b.batch ?? '') ?? '').localeCompare(importedAt.get(a.batch ?? '') ?? '') ||
+          (b.creation ?? '').localeCompare(a.creation ?? '') || a.id.localeCompare(b.id))[0]
+        if (!sample) continue
+        result[metric] = { value: sample.summary![field]!, unit, samples: 1, sources: [sourceKey(sample)],
+          coverage: result[metric]?.coverage ?? 0, estimated: false, conflicts: result[metric]?.conflicts ?? 0,
+          method: 'Apple Activity Summary · Apple calendar date', activitySummary: true }
       }
     }
     if (result.active && result.resting) {
@@ -241,8 +279,29 @@ export function summarize(rows: Sample[], from: string, to: string, settings: Se
     daily[date] = result
     start = end
   }
-  sleepDaily(rows.filter(row => row.metric === 'sleep'), settings, daily)
+  sleepDaily(sorted.filter(row => row.metric === 'sleep'), settings, daily)
   return daily
+}
+
+export function energyCoverage(day: Record<string, MetricValue>, date: string, today: string) {
+  if (!day.active && !day.resting) return 'No energy measurements'
+  if (date >= today) return 'Partial day'
+  if (!day.total || !day.active || !day.resting) return 'Incomplete daily total'
+  return day.total.coverage >= 1 && !day.active.activitySummary ? 'Complete daily coverage' : 'Daily coverage unverified'
+}
+
+export function intervalOverlap(rows: Sample[], start: number, end: number) {
+  const intervals = currentVersions(rows).filter(row => row.end > row.start && row.start < end && row.end > start && row.value !== 'in-bed')
+    .map(row => ({ row, start: Math.max(row.start, start), end: Math.min(row.end, end) }))
+  let overlapSegments = 0
+  let crossSourceMinutes = 0
+  let watchPhoneMinutes = 0
+  for (const segment of sweep(intervals, [])) {
+    if (segment.overlap) overlapSegments++
+    if (segment.crossSource) crossSourceMinutes += (segment.end - segment.start) / MINUTE
+    if (segment.watchAndPhone) watchPhoneMinutes += (segment.end - segment.start) / MINUTE
+  }
+  return { overlapSegments, crossSourceMinutes, watchPhoneMinutes }
 }
 
 export function pearson(pairs: [number, number][], minimum = 14) {

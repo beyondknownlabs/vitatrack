@@ -5,8 +5,10 @@ import { Activity, Archive, ArrowDownToLine, ArrowRight, CalendarDays, ChartNoAx
 import example from '../docs/nutrition-example-v1.json'
 import { cleanupStages, db, defaults, withCommittedSamples } from './core/db'
 import { localDay, shiftDay } from './core/common'
+import { energyCoverage } from './core/aggregate'
 import { subtotal } from './core/nutrition'
 import type { Goal } from './core/model'
+import { AppleDataDates, AppleQuality, EnergyExplanation } from './ui/apple-quality'
 import { Fitness, WorkoutEditor } from './ui/fitness'
 import { CheckInEditor, Health } from './ui/health'
 import { Insights } from './ui/insights'
@@ -20,7 +22,7 @@ const tabs = [
   ['Today', House], ['Fitness', Dumbbell], ['Nutrition', Utensils], ['Health', HeartPulse], ['Insights', ChartNoAxesCombined],
 ] as const
 type Tab = typeof tabs[number][0]
-type Page = Tab | 'Settings' | 'Import' | 'Backup'
+type Page = Tab | 'Settings' | 'Import' | 'Backup' | 'Apple Quality'
 type Quick = 'menu' | 'food' | 'water' | 'workout' | 'checkin' | 'demo'
 
 function ActivityCard({ day, goals, metrics, showEnergy }: {
@@ -70,22 +72,24 @@ function App() {
   const [notice, setNotice] = useState('')
   const [from, to] = period ?? [shiftDay(today, -6), today]
   const { value: info } = useData(async () => {
-    const [apple, last, [first, workout, imported], manual, notes, goals, items, nutritionDay] = await Promise.all([
-      db.imports.filter(row => row.kind === 'apple' && row.through !== undefined).toArray(), db.imports.orderBy('at').last(),
-      page === 'Import' ? [undefined, undefined, 0] as const : withCommittedSamples(db, visible => Promise.all([
+    const [apple, last, [first, workout, imported, latestMeasurement], manual, notes, goals, items, nutritionDay] = await Promise.all([
+      db.imports.orderBy('at').reverse().filter(row => row.kind === 'apple').toArray(), db.imports.orderBy('at').last(),
+      page === 'Import' ? [undefined, undefined, 0, undefined] as const : withCommittedSamples(db, visible => Promise.all([
         db.samples.orderBy('start').filter(visible).first(),
         db.samples.where('[metric+start]').between(['workout', -Infinity], ['workout', Infinity]).filter(visible).last(),
         db.samples.count(),
+        db.samples.orderBy('end').filter(row => visible(row) && !row.summary).last(),
       ])),
       db.workouts.filter(row => !row.deleted).toArray(), db.annotations.toArray(), db.goals.toArray(),
       db.items.where('date').equals(date).toArray(), db.days.get(date),
     ])
-    return { through: apple.length ? Math.max(...apple.map(row => row.through!)) : undefined, last,
+    return { through: latestMeasurement?.end, appleImports: apple.length, appleDuplicates: apple.reduce((sum, row) => sum + row.skipped, 0),
+      lastAppleAt: apple[0]?.at, last,
       first: first?.start, workout, imported, manual, notes, goals, items, nutritionDay }
   }, undefined, [date, page === 'Import'])
   const { value: savingApple } = useData(() => db.journals.where('status').anyOf('committing', 'discarding').count(), 0)
   const refresh = (info?.last?.id ?? '') + ':' + (savingApple ? 'pending' : info?.imported ?? 0)
-  const selection = useDaily(date, date, settings, refresh.length ? hashRefresh(refresh) : 0)
+  const selection = useDaily(date, date, settings, hashRefresh(refresh), page === 'Apple Quality')
   const span = Math.round((Date.parse(to) - Date.parse(from)) / 86_400_000) + 1
   const analysisStart = span <= 3660 ? (['Insights','Fitness'].includes(page) ? shiftDay(from, -span) : from) : shiftDay(to, -3659)
   const analysis = useDaily(analysisStart, to, settings, hashRefresh(refresh))
@@ -102,9 +106,10 @@ function App() {
     .filter(key => Object.hasOwn(cards, key) && !settings.hidden.includes(key))
   const showEnergy = dashboard.includes('energy')
   const showNutrition = dashboard.includes('nutrition')
-  const consumed = subtotal(entries, 'energyKcal').value
+  const intake = subtotal(entries, 'energyKcal')
   const burned = metrics.total?.value
-  const balance = consumed == null || burned == null ? null : consumed - burned
+  const balance = intake.value == null || burned == null ? null : intake.value - burned
+  const coverage = energyCoverage(metrics, date, today)
   const diaryStatus = info?.nutritionDay?.date === date ? info.nutritionDay.status : undefined
   const sleepMinutes = metrics.sleep?.value == null ? null : Math.round(metrics.sleep.value)
   const needsImport = info?.first === undefined && !entries.length && !info?.manual.length
@@ -166,12 +171,19 @@ function App() {
           if (key === 'energy' || key === 'nutrition') return <section key={key} className="card nutrition-summary">
             <h2><Utensils size={20} /> {key === 'energy' ? 'Energy' : showEnergy ? 'Nutrition & energy' : 'Nutrition'}</h2>
             <dl className="nutrition-totals">
-              {showNutrition && <div className="consumed"><dt>Consumed</dt><dd>{format(consumed, 0)}{consumed != null && ' kcal'}</dd></div>}
-              {showEnergy && <div><dt>Burned</dt><dd>{format(burned, 0)}{burned != null && ' kcal'}</dd></div>}
-              {showEnergy && !dashboard.includes('activity') && <div><dt>Active energy</dt><dd>{format(metrics.active?.value, 0)}{metrics.active && ' kcal'}</dd></div>}
+              {showNutrition && <div className="consumed"><dt>Consumed</dt><dd>{format(intake.value, 0)}{intake.value != null && ' kcal'}</dd></div>}
+              {showEnergy && <><div><dt>Total energy burned</dt><dd>{format(burned, 0)}{burned != null && ' kcal'}</dd></div>
+                <div><dt>Active energy</dt><dd>{format(metrics.active?.value, 0)}{metrics.active && ' kcal'}</dd></div>
+                <div><dt>Resting energy</dt><dd>{format(metrics.resting?.value, 0)}{metrics.resting && ' kcal'}</dd></div></>}
             </dl>
+            {showEnergy && <div className="energy-coverage">
+              <span className="pill">{coverage}</span>
+              {coverage === 'Partial day' && <p>Today’s values reflect measurements recorded so far.</p>}
+              {coverage === 'Daily coverage unverified' && <p>The total uses the records available for this date.</p>}
+              <EnergyExplanation />
+            </div>}
             {showNutrition && showEnergy && <div className="energy-balance">
-              <span>{date >= today || diaryStatus !== 'complete' || (metrics.total?.coverage ?? 0) < .9 ? 'Provisional energy balance' : 'Estimated energy balance'}</span>
+              <span>{coverage === 'Complete daily coverage' && diaryStatus === 'complete' && intake.known === intake.total ? 'Estimated energy balance' : 'Provisional energy balance'}</span>
               <strong>{format(balance, 0)}{balance != null && ' kcal'}</strong>
             </div>}
             {showNutrition && <dl className="nutrition-macros">
@@ -197,8 +209,12 @@ function App() {
             <button onClick={() => openImport('apple')}><ArrowDownToLine size={18} /> Import Apple Health</button>
             <button onClick={() => openImport('nutrition')}><FileJson2 size={18} /> Import nutrition</button>
           </div>
-        </section> : <p className="today-coverage">{date >= today ? 'Today’s records may be incomplete. ' : ''}
-          Apple data through {info?.through ? new Date(info.through).toLocaleString() : 'unknown'} · Diary {diaryStatus ?? 'no coverage'}.</p>}
+        </section> : <p className="today-coverage">Diary {diaryStatus ?? 'no coverage'}.</p>}
+        <section className="card form-card">
+          <h3><HeartPulse size={20} /> Apple Health data</h3>
+          <AppleDataDates lastImportAt={info?.lastAppleAt} latestMeasurement={info?.through} zone={settings.zone} />
+          <button onClick={() => open('Apple Quality')}>Apple Health Data Quality <ArrowRight size={17} /></button>
+        </section>
         <div className="grid two tools"><section className="card form-card"><h3><Archive size={20} /> Encrypted backup</h3>
           <p>{lastSaved ? 'Last confirmed saved ' + new Date(lastSaved).toLocaleDateString() : 'No external backup confirmed.'}{lastSaved && backupDue ? ' Backup reminder due.' : ''}</p>
           <button onClick={() => open('Backup')}>Backup Centre <ArrowRight size={17} /></button></section>
@@ -212,7 +228,10 @@ function App() {
         quickFood={() => setQuick('food')} importFood={() => openImport('nutrition')} />}
       {page === 'Health' && <Health date={date} settings={settings} daily={periodDaily} selected={selection.daily} from={from} to={to} range={setRange} earliest={earliest} checkin={() => setQuick('checkin')} />}
       {page === 'Insights' && <Insights daily={analysis.daily} from={from} to={to} range={setRange} earliest={earliest} settings={settings} through={info?.through} />}
-      {page === 'Import' && <ImportCentre key={importKind} settings={settings} initial={importKind} backup={() => open('Backup')} />}
+      {page === 'Import' && <ImportCentre key={importKind} settings={settings} initial={importKind} backup={() => open('Backup')} quality={() => open('Apple Quality')} />}
+      {page === 'Apple Quality' && <AppleQuality date={date} today={today} zone={settings.zone} setDate={setSelected}
+        quality={selection.quality} values={metrics} status={selection.status} imports={info?.appleImports ?? 0}
+        duplicates={info?.appleDuplicates ?? 0} lastImportAt={info?.lastAppleAt} latestMeasurement={info?.through} back={() => openImport('apple')} />}
       {page === 'Backup' && <BackupCentre settings={settings} />}
       {page === 'Settings' && <Settings settings={settings} backup={() => open('Backup')} imports={() => openImport('apple')} updateReady={!!update} applyUpdate={applyUpdate} demo={() => setQuick('demo')} />}
       {['Fitness','Insights','Health'].includes(page) && analysis.status && <p className="notice" role="status">{analysis.status}</p>}

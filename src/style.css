@@ -221,3 +221,10 @@ dialog>p,dialog>section,dialog>.table-scroll { margin-bottom:.7rem; }
 .import-progress-header { display:flex; flex-wrap:wrap; align-items:center; gap:.5rem .8rem; justify-content:space-between }
 .import-progress-header b { color:var(--accent); white-space:nowrap }
 .import-progress p { font-size:.82rem }
+
+.apple-data-dates { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%, 15rem),1fr)); gap:.75rem 1.15rem; margin:0; }
+.apple-data-dates dt { color:var(--muted); font-size:.86rem; }
+.apple-data-dates dd { margin:.15rem 0 0; font-weight:650; overflow-wrap:anywhere; }
+.energy-coverage { display:grid; justify-items:start; gap:.35rem; }
+.energy-coverage details p + p { margin-top:.4rem; }
+.quality-comparison { flex:1 1 145px; align-self:start; min-width:0; }

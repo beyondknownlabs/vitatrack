@@ -275,14 +275,17 @@ export function NutritionImport() {
   </section>
 }
 
-export function ImportCentre({ settings, initial = 'apple', backup }: { settings: Settings; initial?: string; backup: () => void }) {
+export function ImportCentre({ settings, initial = 'apple', backup, quality }: {
+  settings: Settings; initial?: string; backup: () => void; quality: () => void
+}) {
   const [tab, setTab] = useState(initial)
   const { value: history } = useData(() => db.imports.orderBy('at').reverse().limit(25).toArray(), [])
   return <>
     <div className="page-heading"><h1>Import Centre</h1><p>Bring your health and diary records together on this device.</p></div>
     <div className="segmented"><button aria-pressed={tab === 'apple'} onClick={() => setTab('apple')}>Apple Health</button>
       <button aria-pressed={tab === 'nutrition'} onClick={() => setTab('nutrition')}>Nutrition JSON</button>
-      <button onClick={backup}>Encrypted restore</button></div>
+      <button onClick={backup}>Encrypted restore</button>
+      <button onClick={quality}>Apple Health Data Quality</button></div>
     {tab === 'apple' ? <AppleImport settings={settings} /> : <NutritionImport />}
     <section className="card form-card"><h3>Import history</h3>
       {!history.length && <Empty>No completed imports yet.</Empty>}

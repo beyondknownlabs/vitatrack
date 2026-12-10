@@ -6,9 +6,10 @@ import { BlobWriter, TextReader, ZipWriter } from '@zip.js/zip.js'
 import { VitaDB, defaults, dropStage, readDataset, withCommittedSamples } from '../src/core/db'
 import { appleDate, dayStart, instantFor, localDay, uid } from '../src/core/common'
 import { commitApple, recoverApplePreview, stageApple } from '../src/core/apple'
-import { aggregateMetric, pearson, summarize, workoutHeart } from '../src/core/aggregate'
+import { aggregateMetric, energyCoverage, pearson, summarize, workoutHeart } from '../src/core/aggregate'
 import { decryptBackup, makeBackup, planRestore, restoreBackup, validateDataset } from '../src/core/backup'
 import { commitNutrition, exportDays, nutrientKeys, parseNutrition, planNutrition, recipeServing, subtotal, type Decisions } from '../src/core/nutrition'
+import { qualityForDay } from '../src/core/quality'
 import { csvCell } from '../src/core/reports'
 import type { Envelope, Sample } from '../src/core/model'
 
@@ -350,4 +351,100 @@ test('recovering a legacy Apple preview avoids reading the original file again',
   assert.equal(recovered.added, 1)
   assert.equal((await commitApple(db, recovered, signal())).added, 1)
   assert.equal((await db.samples.toArray())[0].value, 42)
+}))
+
+test('daily metrics reconcile Watch and iPhone overlap without adding workout energy or duration', () => withDb(async db => {
+  const day = '2026-12-10'
+  const at = (time: string) => day + ' ' + time + ':00 +0800'
+  const watch = 'Synthetic Apple Watch'
+  const phone = 'Synthetic iPhone'
+  const sleep = (stage: string, source: string, start: string, end: string) =>
+    '<Record type="HKCategoryTypeIdentifierSleepAnalysis" value="HKCategoryValueSleepAnalysis' + stage +
+    '" sourceName="' + source + '" startDate="' + start + '" endDate="' + end + '"/>'
+  const payload = xml([
+    record('StepCount', 'count', '100', at('08:00'), at('09:00'), watch),
+    record('StepCount', 'count', '120', at('08:30'), at('09:30'), phone),
+    record('ActiveEnergyBurned', 'kcal', '90', at('08:00'), at('09:00'), watch),
+    record('ActiveEnergyBurned', 'kcal', '60', at('08:30'), at('09:30'), phone),
+    record('BasalEnergyBurned', 'kcal', '1400', at('00:00'), '2026-12-11 00:00:00 +0800', watch),
+    record('BasalEnergyBurned', 'kcal', '25', at('08:30'), at('09:30'), phone),
+    record('AppleExerciseTime', 'min', '20', at('08:00'), at('09:00'), watch),
+    record('AppleExerciseTime', 'min', '10', at('08:30'), at('09:30'), phone),
+    record('RestingHeartRate', 'count/min', '60', at('07:00'), at('07:00'), watch),
+    record('RestingHeartRate', 'count/min', '88', at('07:00'), at('07:01'), phone),
+    record('RestingHeartRate', 'count/min', '64', at('23:59'), '2026-12-11 00:03:00 +0800', watch),
+    sleep('AsleepCore', watch, '2026-12-09 23:00:00 +0800', at('02:00')),
+    sleep('Awake', watch, at('02:00'), at('02:15')),
+    sleep('AsleepDeep', watch, at('02:15'), at('06:00')),
+    sleep('AsleepUnspecified', phone, '2026-12-09 23:00:00 +0800', at('06:00')),
+    sleep('InBed', phone, '2026-12-09 22:45:00 +0800', at('06:15')),
+    '<Workout workoutActivityType="HKWorkoutActivityTypeRunning" startDate="' + at('08:00') +
+      '" endDate="' + at('09:00') + '" duration="60" durationUnit="min" sourceName="' + watch +
+      '"><WorkoutStatistics type="HKQuantityTypeIdentifierActiveEnergyBurned" sum="90" unit="kcal"/></Workout>',
+  ].join(''))
+  const preview = await stageApple(db, new Blob([payload]), options, signal())
+  await commitApple(db, preview, signal())
+  const rows = await db.samples.toArray()
+  const daily = summarize(rows, '2026-12-09', '2026-12-11', settings)
+  const observed = daily[day]
+  assert.equal(observed.steps.value, 160)
+  assert.equal(observed.active.value, 120)
+  assert.equal(observed.resting.value, 1400)
+  assert.equal(observed.total.value, 1520)
+  assert.equal(observed.exercise.value, 25)
+  assert.equal(observed.sleep.value, 405)
+  assert.equal(observed['sleep:awake'].value, 15)
+  assert.equal(daily['2026-12-09'].sleep, undefined)
+  assert.equal(observed.restingHR.value, 62)
+  assert.equal(daily['2026-12-11'].restingHR, undefined)
+  assert.equal(energyCoverage(observed, day, day), 'Partial day')
+  assert.equal(energyCoverage(observed, day, '2026-12-11'), 'Daily coverage unverified')
+  assert.equal(energyCoverage({ active: observed.active }, day, '2026-12-11'), 'Incomplete daily total')
+  assert.equal(energyCoverage({}, day, day), 'No energy measurements')
+  assert.equal(summarize(rows, day, day, { ...settings, priorities: { steps: [phone] } })[day].steps.value, 170)
+
+  const quality = qualityForDay(rows, observed, day, settings.zone)
+  const steps = quality.metrics.find(row => row.metric === 'steps')!
+  assert.equal(steps.records, 2)
+  assert.deepEqual(steps.sources, [{ name: watch, count: 1 }, { name: phone, count: 1 }])
+  assert.equal(steps.overlap?.watchPhoneMinutes, 30)
+  assert.equal(quality.metrics.find(row => row.metric === 'total')?.records, 0)
+  assert.equal(quality.metrics.find(row => row.metric === 'total')?.visibleValue?.value, 1520)
+  assert.equal(qualityForDay([], {}, day, settings.zone).metrics.find(row => row.metric === 'steps')?.visibleValue, undefined)
+}))
+
+test('latest daily Apple summary is preferred per metric without adding its raw samples', () => withDb(async db => {
+  const day = '2026-12-10'
+  const first = xml('<ActivitySummary dateComponents="' + day + '" activeEnergyBurned="100" activeEnergyBurnedUnit="kcal" appleExerciseTime="18"/>')
+  const newer = xml('<ActivitySummary dateComponents="' + day + '" activeEnergyBurned="210" activeEnergyBurnedUnit="kcal"/>' +
+    record('ActiveEnergyBurned', 'kcal', '80') + record('BasalEnergyBurned', 'kcal', '1450',
+      day + ' 00:00:00 +0800', '2026-12-11 00:00:00 +0800'))
+  const imports = new Map<string, string>()
+  for (const [payload, importedAt] of [[first, '2026-12-10T03:00:00Z'], [newer, '2026-12-11T03:00:00Z']]) {
+    const result = await stageApple(db, new Blob([payload]), options, signal())
+    await commitApple(db, result, signal())
+    imports.set(result.id, importedAt)
+  }
+  const rows = await db.samples.toArray()
+  const dayMetrics = summarize(rows, day, day, settings, imports)[day]
+  assert.equal(dayMetrics.active.value, 210)
+  assert.equal(dayMetrics.exercise.value, 18)
+  assert.equal(dayMetrics.total.value, 1660)
+  assert.equal(energyCoverage(dayMetrics, day, '2026-12-11'), 'Daily coverage unverified')
+  assert.equal(await db.samples.count(), 4)
+}))
+
+test('complete interval coverage uses the selected day boundaries', async () => withDb(async db => {
+  const date = '2026-03-08'
+  const zone = 'America/New_York'
+  const start = '2026-03-08 00:00:00 -0500'
+  const end = '2026-03-09 00:00:00 -0400'
+  const file = new Blob([xml(record('ActiveEnergyBurned', 'kcal', '500', start, end) +
+    record('BasalEnergyBurned', 'kcal', '1400', start, end))])
+  const preview = await stageApple(db, file, { ...options, zone }, signal())
+  await commitApple(db, preview, signal())
+  const observed = summarize(await db.samples.toArray(), date, date, { ...settings, zone })[date]
+  assert.equal(observed.total.coverage, 1)
+  assert.equal(energyCoverage(observed, date, '2026-03-09'), 'Complete daily coverage')
+  assert.equal(energyCoverage(observed, date, date), 'Partial day')
 }))

@@ -6,7 +6,7 @@ import { db } from '../core/db'
 import { commitNutrition, coreNutrients, entryIssues, envelope, exportDays, kinds, meals, nutrientKeys, planNutrition, recipeServing, scaleEntry, subtotal } from '../core/nutrition'
 import { downloadText } from '../core/reports'
 import type { DayMeta, Entry, Favourite, Item, Recipe, Settings } from '../core/model'
-import type { Daily } from '../core/aggregate'
+import { energyCoverage, type Daily } from '../core/aggregate'
 import { askPlaintext, Bars, Empty, ErrorNote, format, metricLabel, Modal, Tile, useData } from './shared'
 
 export const emptyNutrients = () => Object.fromEntries(coreNutrients.map(key => [key, null]))
@@ -249,8 +249,8 @@ export function Nutrition({ settings, date, setDate, daily, importFood, quickFoo
   const plainWater = subtotal(plain, 'waterMl')
   const calories = subtotal(entries, 'energyKcal')
   const expenditure = daily[date]?.total
-  const isToday = date === localDay(Date.now(), settings.zone)
-  const enough = meta?.status === 'complete' && !isToday && (expenditure?.coverage ?? 0) >= .9 && calories.known === entries.length
+  const expenditureCoverage = energyCoverage(daily[date] ?? {}, date, localDay(Date.now(), settings.zone))
+  const enough = meta?.status === 'complete' && expenditureCoverage === 'Complete daily coverage' && calories.known === entries.length
   const dates: string[] = []
   for (let day = first; day < last; day = shiftDay(day, 1)) dates.push(day)
   const dailyTrend = dates.map(day => ({ label: day, value: completeOnly && diary.days.find(row => row.date === day)?.status !== 'complete' ? null :

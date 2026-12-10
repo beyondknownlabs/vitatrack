@@ -4,6 +4,7 @@ import { X, Minus, Database } from 'lucide-react'
 import { db, defaults } from '../core/db'
 import { localDay, shiftDay } from '../core/common'
 import type { Settings } from '../core/model'
+import type { DayQuality } from '../core/quality'
 import type { Daily, MetricValue } from '../core/aggregate'
 
 export const format = (value?: number | null, digits = 1) => value == null || !Number.isFinite(value) ? '—' :
@@ -11,8 +12,12 @@ export const format = (value?: number | null, digits = 1) => value == null || !N
 export const dateLabel = (date: string) => new Date(date + 'T12:00:00').toLocaleDateString(undefined, {
   weekday: 'long', month: 'long', day: 'numeric',
 })
+export const formatTimestamp = (timestamp: number, zone: string) => new Date(timestamp).toLocaleString(undefined, {
+  timeZone: zone, year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit', timeZoneName: 'short',
+})
 export const metricLabels: Record<string, string> = {
-  steps: 'Steps', exercise: 'Exercise', active: 'Active energy', resting: 'Resting energy', total: 'Total energy',
+  steps: 'Steps', exercise: 'Exercise', active: 'Active energy', resting: 'Resting energy', total: 'Total energy burned',
+  summary: 'Apple Activity Summary', workout: 'Workouts', standHour: 'Recorded stand hours',
   walkDistance: 'Walking and running distance', cycleDistance: 'Cycling distance', flights: 'Flights climbed', standHours: 'Stand hours',
   standMinutes: 'Stand time', walkingSpeed: 'Walking speed', stepLength: 'Walking step length', sleep: 'Sleep',
   'sleep:awake': 'Awake', 'sleep:in-bed': 'In-bed stage', 'sleep:core': 'Core', 'sleep:deep': 'Deep',
@@ -42,19 +47,21 @@ export function useData<T>(query: () => Promise<T>, fallback: T, deps: unknown[]
   return { value, error }
 }
 
-export function useDaily(from: string, to: string, settings: Settings, refresh: number) {
+export function useDaily(from: string, to: string, settings: Settings, refresh: number, includeQuality = false) {
   const [daily, setDaily] = useState<Daily>({})
+  const [quality, setQuality] = useState<DayQuality>()
   const [status, setStatus] = useState('')
   useEffect(() => {
     const worker = new Worker(new URL('../core/aggregate.worker.ts', import.meta.url), { type: 'module' })
-    worker.onmessage = ({ data }) => { setDaily(data.daily ?? {}); setStatus(data.error ?? '') }
+    worker.onmessage = ({ data }) => { setDaily(data.daily ?? {}); setQuality(data.quality); setStatus(data.error ?? '') }
     worker.onerror = () => { setDaily({}); setStatus('Could not start local analysis.') }
     setDaily({})
+    setQuality(undefined)
     setStatus('Analyzing local data…')
-    worker.postMessage({ from, to, settings })
+    worker.postMessage({ from, to, settings, includeQuality })
     return () => worker.terminate()
-  }, [from, to, settings, refresh])
-  return { daily, status }
+  }, [from, to, settings, refresh, includeQuality])
+  return { daily, status, quality }
 }
 
 export async function updateSettings(changes: Partial<Settings>) {
