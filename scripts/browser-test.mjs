@@ -10,6 +10,7 @@ const root = resolve('dist')
 const fixture = await readFile('docs/nutrition-example-v1.json', 'utf8')
 const mime = { js: 'text/javascript', css: 'text/css', html: 'text/html', png: 'image/png', svg: 'image/svg+xml', webmanifest: 'application/manifest+json', json: 'application/json', md: 'text/plain' }
 let updateWorker = false
+let freshPage = false
 const server = createServer(async (request, response) => {
   const pathname = new URL(request.url, 'http://localhost').pathname
   if (!pathname.startsWith('/vitatrack/')) { response.writeHead(404).end(); return }
@@ -18,6 +19,11 @@ const server = createServer(async (request, response) => {
   try {
     const info = await stat(file)
     if (!info.isFile()) { response.writeHead(404).end(); return }
+    if (freshPage && file.endsWith('/open.html')) {
+      const html = (await readFile(file, 'utf8')).replace('</head>', '<meta name="test-fresh-page" content="network"></head>')
+      response.writeHead(200, { 'Content-Type': 'text/html' }).end(html)
+      return
+    }
     if (updateWorker && file.endsWith('/sw.js')) {
       const update = (await readFile(file, 'utf8')).replace(/vitatrack-static-[a-f0-9]+/, 'vitatrack-static-update-test')
       response.writeHead(200, { 'Content-Type': 'text/javascript' }).end(update)
@@ -77,7 +83,8 @@ try {
     window.appleSaveProgressShown = false
     const observer = new MutationObserver(() => {
       for (const node of document.querySelectorAll('[role=status]')) {
-        if (/Saving on this device · \d+%/.test(node.textContent)) {
+        const panel = node.closest('.import-progress')
+        if (panel && getComputedStyle(panel).position === 'fixed' && /Saving on this device · \d+%/.test(node.textContent)) {
           window.appleSaveProgressShown = true
           observer.disconnect()
         }
@@ -93,6 +100,13 @@ try {
   await page.getByText('0 candidates · 1 exact duplicates').waitFor()
   await page.getByRole('button', { name: 'Cancel import', exact: true }).click()
   await page.getByText('Import cancelled.').waitFor()
+  await context.setOffline(false)
+  freshPage = true
+  await page.goto(url + 'open.html')
+  assert.equal(await page.locator('meta[name="test-fresh-page"]').getAttribute('content'), 'network')
+  await page.getByRole('button', { name: 'Import Centre', exact: true }).click()
+  await page.getByText('1 saved · 0 skipped', { exact: false }).waitFor()
+  await context.setOffline(true)
   if (testWebKit) {
     assert.deepEqual(externalRequests, [])
     assert.deepEqual(errors, [])

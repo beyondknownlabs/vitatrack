@@ -29,6 +29,7 @@ export function AppleImport({ settings }: { settings: Settings }) {
   const [working, setWorking] = useState(false)
   const [error, setError] = useState('')
   const [status, setStatus] = useState('')
+  const [readPercent, setReadPercent] = useState<number>()
   const [saveProgress, setSaveProgress] = useState<{ saved: number; total: number }>()
   const [pausing, setPausing] = useState(false)
   const lastProgress = useRef(0)
@@ -56,6 +57,7 @@ export function AppleImport({ settings }: { settings: Settings }) {
     setError('')
     setWorking(true)
     setRemoveMissing(false)
+    setReadPercent(undefined)
     setSaveProgress(undefined)
     setPausing(false)
     markProgress()
@@ -77,7 +79,8 @@ export function AppleImport({ settings }: { settings: Settings }) {
     worker.onmessage = ({ data }) => {
       if (data.kind === 'progress') {
         markProgress()
-        setStatus(data.stage + (data.total > 0 ? ' · ' + format(data.bytes / data.total * 100, 0) + '% read' : '…'))
+        setReadPercent(data.total > 0 ? Math.floor(Math.min(100, data.bytes / data.total * 100)) : undefined)
+        setStatus(data.stage)
       }
       if (data.kind === 'saving') {
         markProgress()
@@ -144,18 +147,27 @@ export function AppleImport({ settings }: { settings: Settings }) {
     <label className="check"><input type="checkbox" disabled={working || !!preview || !from || !to} checked={reconcile && !!from && !!to}
       onChange={event => setReconcile(event.target.checked)} />Review absent previously imported records in this date range</label>
     <ErrorNote error={error} />
-    {saveProgress ? <div className="notice stack">
-      <div role="status">
-        <strong>{pausing ? 'Pausing save' : finish ? 'Finalizing local import' : 'Saving on this device'}{percent === undefined ? '' : ' · ' + percent + '%'}</strong>
-        <p>{format(saveProgress.saved, 0)} of {format(saveProgress.total, 0)} records prepared</p>
+    {working ? <section className="import-progress no-print" aria-label="Apple Health import status">
+      <div className="import-progress-header">
+        <div role="status">
+          <strong>{saveProgress ? pausing ? 'Pausing save' : finish ? 'Finalizing local import' : 'Saving on this device' : status}</strong>
+          {(percent ?? readPercent) !== undefined && <> · <b>{percent ?? readPercent}%</b></>}
+          {saveProgress ? <p>{format(saveProgress.saved, 0)} of {format(saveProgress.total, 0)} records prepared</p> :
+            readPercent !== undefined && <p>Reading on this device</p>}
+        </div>
+        {saveProgress ? <button disabled={pausing} onClick={() => {
+          setPausing(true)
+          ref.current?.postMessage({ kind: 'pause' })
+        }}>Pause save</button> : <button onClick={() => {
+          setStatus('Cancelling…')
+          ref.current?.postMessage({ kind: 'cancel', id: job.current })
+        }}>Cancel import</button>}
       </div>
-      {saveProgress.total > 0 && <progress aria-label="Apple Health save progress" max={saveProgress.total} value={saveProgress.saved} />}
-      {idleSeconds >= 12 && !pausing && <p>No progress update for {idleSeconds} seconds. The current batch may still be saving.</p>}
-      <button disabled={pausing} onClick={() => {
-        setPausing(true)
-        ref.current?.postMessage({ kind: 'pause' })
-      }}>Pause save</button>
-    </div> : status && <p className="notice" role="status">{status}</p>}
+      {saveProgress && saveProgress.total > 0 ?
+        <progress aria-label="Apple Health save progress" max={saveProgress.total} value={saveProgress.saved} /> :
+        readPercent !== undefined && <progress aria-label="Reading Apple Health export" max={100} value={readPercent} />}
+      {idleSeconds >= 12 && !pausing && <p>No progress update for {idleSeconds} seconds. The current operation may still be working.</p>}
+    </section> : status && <p className="notice" role="status">{status}</p>}
     {!working && !preview && <button className="primary" disabled={!file || !enabled.length || (!!from && !!to && from > to)} onClick={start}><Upload size={18} /> Preview import</button>}
     {preview && <>
       <div className="notice">
@@ -176,12 +188,13 @@ export function AppleImport({ settings }: { settings: Settings }) {
         if (removeMissing && !window.confirm('Remove the listed absent Apple Health records after taking a local snapshot?')) return
         markProgress()
         setWorking(true)
+        setReadPercent(undefined)
         const progress = pending?.id === preview.id ? pending.progress : undefined
         setSaveProgress({ saved: progress?.processed ?? 0, total: progress?.total ?? preview.added })
         ref.current?.postMessage({ kind: 'commit', preview, removeMissing })
       }}>Confirm Apple Health import</button>
     </>}
-    {!saveProgress && (working || preview) && <button className="secondary" onClick={() => { setStatus('Cancelling…'); ref.current?.postMessage({ kind: 'cancel', id: job.current }) }}>Cancel import</button>}
+    {!working && preview && <button className="secondary" onClick={() => { setStatus('Cancelling…'); ref.current?.postMessage({ kind: 'cancel', id: job.current }) }}>Cancel import</button>}
   </section>
 }
 

@@ -2,6 +2,8 @@ import { cp, readdir, readFile, writeFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 
 await writeFile('dist/.nojekyll', '')
+// The fresh URL is outside older workers' cached navigation paths.
+await cp('dist/index.html', 'dist/open.html')
 for (const file of ['nutrition-schema-v1.json', 'ChatGPT-Nutrition-Diary-prompt.md']) await cp('docs/' + file, 'dist/' + file)
 const assets = (await readdir('dist', { recursive: true, withFileTypes: true }))
   .filter(entry => entry.isFile() && !['.nojekyll', 'sw.js'].includes(entry.name))
@@ -29,7 +31,10 @@ self.addEventListener('fetch', event => {
   if (request.method !== 'GET') return
   const url = new URL(request.url)
   if (url.origin !== scope.origin || !url.pathname.startsWith(scope.pathname)) return
-  if (request.mode === 'navigate' && [scope.pathname, scope.pathname + 'index.html'].includes(url.pathname)) {
+  if (request.mode === 'navigate' && url.pathname === scope.pathname + 'open.html') {
+    event.respondWith(fetch(new Request(request, { cache: 'reload' }))
+      .catch(() => caches.open(cacheName).then(cache => cache.match(new URL('open.html', scope)))))
+  } else if (request.mode === 'navigate' && [scope.pathname, scope.pathname + 'index.html'].includes(url.pathname)) {
     event.respondWith(caches.open(cacheName).then(cache => cache.match(new URL('index.html', scope)).then(response => response || fetch(request))))
   } else if (assets.includes(url.href)) {
     event.respondWith(caches.open(cacheName).then(cache => cache.match(request).then(response => response || fetch(request))))

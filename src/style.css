@@ -211,3 +211,13 @@ dialog>p,dialog>section,dialog>.table-scroll { margin-bottom:.7rem; }
   .apple-date-range { display:grid; grid-template-columns:minmax(0,1fr); }
   .apple-date-range input[type=date] { min-inline-size:0; max-inline-size:100%; }
 }
+
+.import-progress {
+  position:fixed; z-index:6; inset-inline:max(12px, env(safe-area-inset-left)) max(12px, env(safe-area-inset-right));
+  bottom:calc(76px + env(safe-area-inset-bottom)); max-width:32rem; margin-inline:auto;
+  display:grid; gap:.55rem; padding:.8rem .95rem; border:1px solid var(--line); border-radius:15px;
+  background:var(--surface-alt); box-shadow:var(--shadow);
+}
+.import-progress-header { display:flex; flex-wrap:wrap; align-items:center; gap:.5rem .8rem; justify-content:space-between }
+.import-progress-header b { color:var(--accent); white-space:nowrap }
+.import-progress p { font-size:.82rem }
