@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { assertChartPaint } from './chart-paint-check.mjs'
 import { BlobWriter, TextReader, ZipWriter } from '@zip.js/zip.js'
 
 const day = (date, clock = '08:00:00') => '2026-' + date + ' ' + clock + ' +0800'
@@ -25,6 +26,7 @@ export async function auditCharts(page) {
     sample('AppleExerciseTime', 'min', 30, '12-04'), sample('AppleExerciseTime', 'min', 45, '12-09'),
     ...[['12-04', 58], ['12-05', 59], ['12-07', 61], ['12-08', 62]].map(([date, value]) => sample('RestingHeartRate', 'count/min', value, date, true)),
     sleep('12-05', '12-04'), sleep('12-06', '12-05'),
+    sample('BodyMass', 'kg', 72, '12-06', true),
   ]
   const zip = new ZipWriter(new BlobWriter(), { useWebWorkers: false })
   await zip.add('apple_health_export/export.xml', new TextReader('<HealthData>' + records.join('') + '</HealthData>'), { useWebWorkers: false })
@@ -48,6 +50,9 @@ export async function auditCharts(page) {
   const bar = await bars.first().boundingBox()
   assert.ok(plot && plot.width >= 220 && plot.height >= 195)
   assert.ok(bar && bar.width >= 1 && bar.height > 5)
+  const stepSvg = steps.locator('svg[data-chart-kind="bar"]')
+  await assertChartPaint(page, stepSvg, '[data-chart-mark="bar"]:not(.chart-partial-fill)')
+  await assertChartPaint(page, stepSvg, '[data-chart-mark="zero"]')
   await steps.locator('svg text').filter({ hasText: /^Dec 4$/ }).waitFor()
   await steps.getByText('Dec 10 · Partial', { exact: true }).waitFor()
   await page.getByText('+600%', { exact: false }).waitFor()
@@ -69,6 +74,7 @@ export async function auditCharts(page) {
   await steps.getByRole('status').getByText('No measurement', { exact: true }).waitFor()
   await period.selectOption('90')
   assert.equal(await page.getByLabel('From', { exact: true }).inputValue(), '2026-09-12')
+  await assertChartPaint(page, stepSvg, '[data-chart-mark="bar"]:not(.chart-partial-fill)')
   await period.selectOption('all')
   assert.equal(await page.getByLabel('From', { exact: true }).inputValue(), '2026-09-01')
   await steps.getByText('Bars sum recorded values within each date group.', { exact: true }).waitFor()
@@ -85,24 +91,41 @@ export async function auditCharts(page) {
   await fitness.getByRole('button', { name: 'Movement', exact: true }).click()
   await bars.nth(5).waitFor({ state: 'visible' })
   assert.notEqual(await bars.first().evaluate(element => getComputedStyle(element).fill), dark)
+  await assertChartPaint(page, stepSvg, '[data-chart-mark="bar"]:not(.chart-partial-fill)')
   await page.getByRole('figure', { name: /^Recorded exercise by date/ }).locator('svg[data-chart-kind="bar"]').waitFor()
   await fitness.getByRole('button', { name: 'Energy', exact: true }).click()
-  await page.getByRole('figure', { name: /^Total energy burned/ }).locator('[data-chart-mark="bar"]').first().waitFor()
+  const energy = page.getByRole('figure', { name: /^Total energy burned/ }).locator('svg[data-chart-kind="bar"]')
+  await assertChartPaint(page, energy, '[data-chart-mark="bar"]')
 
   await mainNav.getByRole('button', { name: 'Health', exact: true }).click()
   const sleepLine = page.getByRole('figure', { name: /^Sleep duration/ }).locator('[data-chart-mark="line"]')
   await sleepLine.waitFor({ state: 'attached' })
   assert.ok(await sleepLine.evaluate(path => path.getTotalLength() > 0 && Number.parseFloat(getComputedStyle(path).strokeWidth) > 0))
+  await assertChartPaint(page, page.getByRole('figure', { name: /^Sleep duration/ }).locator('svg[data-chart-kind="line"]'), '[data-chart-mark="line"]', 'stroke')
   await page.getByRole('button', { name: 'Heart', exact: true }).click()
   const resting = page.getByRole('figure', { name: /^Resting heart rate/ })
   await resting.locator('[data-chart-mark="line"]').nth(1).waitFor({ state: 'attached' })
   assert.equal(await resting.locator('[data-chart-mark="line"]').count(), 2)
+  await assertChartPaint(page, resting.locator('svg[data-chart-kind="line"]'), '[data-chart-mark="line"]', 'stroke')
+  await page.getByRole('button', { name: 'Body', exact: true }).click()
+  const weight = page.getByRole('figure', { name: /^Recorded weight/ }).locator('svg[data-chart-kind="line"]')
+  await weight.locator('[data-chart-mark="point"]').waitFor()
+  assert.equal(await weight.locator('[data-chart-mark="point"]').count(), 1)
+  assert.equal(await weight.locator('[data-chart-mark="line"]').count(), 0)
+  await assertChartPaint(page, weight, '.chart-selected', 'stroke')
 
   await mainNav.getByRole('button', { name: 'Insights', exact: true }).click()
-  await page.getByRole('figure', { name: /^Steps by day/ }).locator('svg[data-chart-kind="bar"]').waitFor()
-  await page.getByRole('figure', { name: /^Seven-day moving average/ }).locator('svg[data-chart-kind="line"]').waitFor()
+  await assertChartPaint(page, page.getByRole('figure', { name: /^Steps by day/ }).locator('svg[data-chart-kind="bar"]'), '[data-chart-mark="bar"]')
+  await assertChartPaint(page, page.getByRole('figure', { name: /^Seven-day moving average/ }).locator('svg[data-chart-kind="line"]'), '[data-chart-mark="line"]', 'stroke')
+  await page.getByRole('button', { name: 'Reports', exact: true }).click()
+  await assertChartPaint(page, page.getByRole('figure', { name: /^Steps (count|steps)$/ }).locator('svg[data-chart-kind="bar"]'), '[data-chart-mark="bar"]')
   await page.getByRole('button', { name: 'Settings', exact: true }).click()
   await page.getByLabel('Theme', { exact: true }).selectOption('dark')
   await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark')
+  await page.getByLabel('Target', { exact: true }).fill('2000')
+  await page.getByRole('button', { name: 'Save goal', exact: true }).click()
+  await page.getByText('Saved on this device.', { exact: true }).waitFor()
+  await mainNav.getByRole('button', { name: 'Today', exact: true }).click()
+  await assertChartPaint(page, page.getByRole('img', { name: 'Activity goal rings' }), '.ring-lime .ring-value', 'stroke')
   await page.getByRole('banner').getByRole('button', { name: 'Import Centre', exact: true }).click()
 }

@@ -31,11 +31,19 @@ self.addEventListener('fetch', event => {
   if (request.method !== 'GET') return
   const url = new URL(request.url)
   if (url.origin !== scope.origin || !url.pathname.startsWith(scope.pathname)) return
-  if (request.mode === 'navigate' && url.pathname === scope.pathname + 'open.html') {
-    event.respondWith(fetch(new Request(request, { cache: 'reload' }))
-      .catch(() => caches.open(cacheName).then(cache => cache.match(new URL('open.html', scope)))))
-  } else if (request.mode === 'navigate' && [scope.pathname, scope.pathname + 'index.html'].includes(url.pathname)) {
-    event.respondWith(caches.open(cacheName).then(cache => cache.match(new URL('index.html', scope)).then(response => response || fetch(request))))
+  if (request.mode === 'navigate' && [scope.pathname, scope.pathname + 'index.html', scope.pathname + 'open.html'].includes(url.pathname)) {
+    const shell = url.pathname.endsWith('/open.html') ? 'open.html' : 'index.html'
+    event.respondWith((async () => {
+      const controller = new AbortController()
+      const timeout = setTimeout(() => controller.abort(), 3500)
+      try {
+        const response = await fetch(request, { cache: 'no-cache', signal: controller.signal })
+        if (response.ok) return response
+      } catch { /* The installed shell is available offline. */ }
+      finally { clearTimeout(timeout) }
+      const cache = await caches.open(cacheName)
+      return (await cache.match(new URL(shell, scope))) || Response.error()
+    })())
   } else if (assets.includes(url.href)) {
     event.respondWith(caches.open(cacheName).then(cache => cache.match(request).then(response => response || fetch(request))))
   }

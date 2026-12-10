@@ -38,24 +38,25 @@ function ActivityCard({ day, goals, metrics, showEnergy }: {
     goal: goals.filter(goal => goal.metric === item.key && goal.date <= day)
       .toSorted((a, b) => b.date.localeCompare(a.date))[0]?.value,
   }))
+  const hasMeasurement = items.some(item => item.value !== undefined)
+  const hasRing = items.some(item => item.value !== undefined && item.goal)
   return <section className="card activity-card">
     <h2>Daily activity</h2>
     <div className="activity-layout">
-      <svg className="activity-rings" viewBox="0 0 112 112" aria-hidden="true">
-        {items.map(({ key, value, goal, color, radius }) => <g key={key} className={'ring-' + color}>
+      {hasRing ? <svg className="activity-rings" width="112" height="112" viewBox="0 0 112 112" role="img" aria-label="Activity goal rings">
+        {items.filter(item => item.goal && item.value !== undefined).map(({ key, value, goal, color, radius }) => <g key={key} className={'ring-' + color}>
           <circle className="ring-track" cx="56" cy="56" r={radius} />
           {goal && value != null && value > 0 &&
             <circle className="ring-value" cx="56" cy="56" r={radius} pathLength={100}
               strokeDasharray={Math.min(100, value / goal * 100) + ' 100'} transform="rotate(-90 56 56)" />}
         </g>)}
-      </svg>
+      </svg> : <p className="metric-goal">{hasMeasurement ? 'Set goals with measurements in Settings to see progress rings.' : 'No activity measurements for this day.'}</p>}
       <dl className="activity-metrics">{items.map(({ key, label, unit, value, goal, color }) =>
         <div key={key} className={'ring-' + color}><dt>{label}</dt>
           <dd>{format(value, 0)}{value != null && unit && <> <small>{unit}</small></>}</dd>
           {goal != null && <span className="metric-goal">Goal {format(goal, 0)} {unit}</span>}
         </div>)}</dl>
     </div>
-    {!items.some(item => item.goal) && <p className="metric-goal">Set goals in Settings to track ring progress.</p>}
   </section>
 }
 
@@ -136,15 +137,17 @@ function App() {
     if (!import.meta.env.PROD || !('serviceWorker' in navigator)) return
     let registration: ServiceWorkerRegistration | undefined
     const controller = navigator.serviceWorker.controller
-    void navigator.serviceWorker.register(new URL('./sw.js', location.href)).then(reg => {
+    void navigator.serviceWorker.register(new URL('./sw.js', location.href), { updateViaCache: 'none' }).then(reg => {
       registration = reg
       setUpdate(reg.waiting ?? undefined)
-      reg.addEventListener('updatefound', () => {
+      const trackInstallation = () => {
         const worker = reg.installing
         worker?.addEventListener('statechange', () => {
           if (worker.state === 'installed' && controller) setUpdate(worker)
         })
-      })
+      }
+      trackInstallation()
+      reg.addEventListener('updatefound', trackInstallation)
     }).catch(() => setNotice('Offline setup failed. VitaTrack can still run while this page is open.'))
     const checkUpdate = () => { if (document.visibilityState === 'visible') void registration?.update().catch(() => undefined) }
     document.addEventListener('visibilitychange', checkUpdate)

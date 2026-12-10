@@ -29,9 +29,10 @@ export function barBuckets(points: ChartPoint[], limit = 90) {
   for (let start = 0; start < points.length; start += size) {
     const group = points.slice(start, start + size)
     const known = group.flatMap(point => measured(point.value) ? [point.value] : [])
+    const total = known.reduce((sum, value) => sum + value, 0)
     result.push({
       label: group.length === 1 ? chartDate(group[0].label) : chartDate(group[0].label) + ' – ' + chartDate(group.at(-1)!.label),
-      value: known.length ? known.reduce((sum, value) => sum + value, 0) : null,
+      value: known.length && measured(total) ? total : null,
       recordedPoints: known.length,
       groupSize: group.length,
       partial: group.some(point => point.partial),
@@ -48,6 +49,10 @@ export function chartDomain(points: ChartPoint[], kind: ChartKind) {
     max = Math.max(max, point.value)
   }
   if (!Number.isFinite(min)) return undefined
+  const magnitude = Math.max(Math.abs(min), Math.abs(max))
+  const scale = magnitude > 1e100 || (magnitude > 0 && magnitude < 1e-100) ? magnitude : 1
+  min /= scale
+  max /= scale
   if (kind === 'bar') {
     min = Math.min(min, 0)
     max = Math.max(max, 0)
@@ -62,7 +67,7 @@ export function chartDomain(points: ChartPoint[], kind: ChartKind) {
   const step = ([1, 2, 2.5, 5, 10].find(multiple => multiple >= rawStep / power) ?? 10) * power
   const low = Math.floor(min / step)
   const high = Math.ceil(max / step)
-  return { min: low * step, max: high * step, ticks: Array.from({ length: high - low + 1 }, (_, i) => (low + i) * step) }
+  return { scale, min: low * step, max: high * step, ticks: Array.from({ length: high - low + 1 }, (_, i) => (low + i) * step) }
 }
 
 export function lineRuns(points: ChartPoint[]) {

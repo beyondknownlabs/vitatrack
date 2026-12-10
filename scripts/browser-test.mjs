@@ -4,6 +4,7 @@ import { createReadStream, existsSync } from 'node:fs'
 import { stat, readFile } from 'node:fs/promises'
 import { resolve, sep } from 'node:path'
 import { chromium, devices, webkit } from 'playwright'
+import { assertChartPaint, chartScreenshotInProgress } from './chart-paint-check.mjs'
 import { auditCharts } from './chart-browser-checks.mjs'
 import { BlobWriter, TextReader, ZipWriter } from '@zip.js/zip.js'
 
@@ -12,6 +13,7 @@ const fixture = await readFile('docs/nutrition-example-v1.json', 'utf8')
 const mime = { js: 'text/javascript', css: 'text/css', html: 'text/html', png: 'image/png', svg: 'image/svg+xml', webmanifest: 'application/manifest+json', json: 'application/json', md: 'text/plain' }
 let updateWorker = false
 let freshPage = false
+let freshHome = false
 const server = createServer(async (request, response) => {
   const pathname = new URL(request.url, 'http://localhost').pathname
   if (!pathname.startsWith('/vitatrack/')) { response.writeHead(404).end(); return }
@@ -20,7 +22,7 @@ const server = createServer(async (request, response) => {
   try {
     const info = await stat(file)
     if (!info.isFile()) { response.writeHead(404).end(); return }
-    if (freshPage && file.endsWith('/open.html')) {
+    if ((freshPage && file.endsWith('/open.html')) || (freshHome && file.endsWith('/index.html'))) {
       const html = (await readFile(file, 'utf8')).replace('</head>', '<meta name="test-fresh-page" content="network"></head>')
       response.writeHead(200, { 'Content-Type': 'text/html' }).end(html)
       return
@@ -48,7 +50,13 @@ try {
   const errors = []
   const externalRequests = []
   page.on('pageerror', error => errors.push(error.message))
-  page.on('console', message => { if (message.type() === 'error') errors.push(message.text()) })
+  page.on('console', message => {
+    if (message.type() !== 'error') return
+    // Playwright briefly injects a "body {}" stylesheet before WebKit screenshots.
+    if (testWebKit && chartScreenshotInProgress.has(page) &&
+      message.text().startsWith('Refused to apply a stylesheet because its hash, its nonce')) return
+    errors.push(message.text())
+  })
   page.on('request', request => {
     if (request.url().startsWith('http') && !request.url().startsWith(url)) externalRequests.push(request.url())
   })
@@ -57,6 +65,10 @@ try {
   await page.evaluate(() => navigator.serviceWorker.ready.then(() => true))
   await page.reload()
   await page.waitForFunction(() => !!navigator.serviceWorker.controller)
+  freshHome = true
+  await page.reload()
+  assert.equal(await page.locator('meta[name="test-fresh-page"]').getAttribute('content'), 'network')
+  freshHome = false
   const width = await page.evaluate(() => ({ doc: document.documentElement.scrollWidth, viewport: innerWidth }))
   assert.ok(width.doc <= width.viewport)
   const icon = await context.request.get(url + 'icon-192.png')
@@ -137,6 +149,10 @@ try {
   await page.getByLabel('Complete days only').uncheck()
   await chart.locator('svg[data-chart-kind="bar"]').waitFor()
   await chart.getByRole('status').getByText('155 kcal', { exact: true }).waitFor()
+  page.once('dialog', dialog => dialog.accept())
+  await page.getByRole('button', { name: 'Mark day complete', exact: true }).click()
+  await chart.getByRole('status').getByText('Dec 10', { exact: true }).waitFor()
+  await assertChartPaint(page, chart.locator('svg[data-chart-kind="bar"]'), '[data-chart-mark="bar"]')
   if (testWebKit) {
     assert.deepEqual(externalRequests, [])
     assert.deepEqual(errors, [])

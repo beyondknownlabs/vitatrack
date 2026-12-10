@@ -21,7 +21,7 @@ export function Chart({ data, label, unit, kind }: { data: ChartPoint[]; label: 
   useEffect(() => {
     const plot = plotRef.current
     if (!plot || !visible) return
-    const measure = (size: number) => { if (size > 0) setWidth(Math.round(size)) }
+    const measure = (size: number) => { if (size > 0) setWidth(Math.max(160, Math.round(size))) }
     measure(plot.getBoundingClientRect().width)
     const observer = new ResizeObserver(([entry]) => measure(entry.contentRect.width))
     observer.observe(plot)
@@ -41,13 +41,13 @@ export function Chart({ data, label, unit, kind }: { data: ChartPoint[]; label: 
   const plotX = (index: number) => {
     const point = points[index]
     if (kind === 'bar') return left + bucket * (index + .5)
-    if (start !== undefined && end !== undefined && end > start && point.time !== undefined) {
+    if (measured(start) && measured(end) && end > start && measured(point.time)) {
       return left + 3 + (span - 6) * (point.time - start) / (end - start)
     }
     const part = points.length === 1 ? .5 : index / (points.length - 1)
     return left + 3 + (span - 6) * part
   }
-  const plotY = (value: number) => BASE - (value - domain.min) / (domain.max - domain.min) * (BASE - TOP)
+  const plotY = (value: number) => BASE - (value / domain.scale - domain.min) / (domain.max - domain.min) * (BASE - TOP)
   const baseline = plotY(0)
   const key = [label, points.length, points[0].label, points.at(-1)?.label].join('|')
   const index = selection?.key === key ? selection.index : points.findLastIndex(point => measured(point.value))
@@ -86,7 +86,7 @@ export function Chart({ data, label, unit, kind }: { data: ChartPoint[]; label: 
         </pattern></defs>
         {domain.ticks.map(value => <g key={value}>
           <line x1={left} x2={right} y1={plotY(value)} y2={plotY(value)} className="chart-gridline" />
-          <text x={left - 7} y={plotY(value)} dy=".33em" textAnchor="end">{axisNumber.format(value)}</text>
+          <text x={left - 7} y={plotY(value)} dy=".33em" textAnchor="end">{measured(value * domain.scale) ? axisNumber.format(value * domain.scale) : ''}</text>
         </g>)}
         {axis.map((i, j) => <text key={i} x={plotX(i)} y={HEIGHT - 10}
           textAnchor={axis.length === 1 ? 'middle' : j === 0 ? 'start' : j === axis.length - 1 ? 'end' : 'middle'}>

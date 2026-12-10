@@ -14,6 +14,9 @@ test('chart mapping preserves zeros, gaps and negative values', () => {
   const domain = chartDomain(points, 'line')!
   assert.ok(domain.min <= -2 && domain.max >= 4)
   assert.notEqual(chartDate(points[0].label), points[0].label)
+  const wide = chartDomain([{ label: 'Low', value: -Number.MAX_VALUE }, { label: 'High', value: Number.MAX_VALUE }], 'line')!
+  assert.ok([wide.min, wide.max, wide.scale, ...wide.ticks].every(Number.isFinite))
+  assert.ok(wide.min < wide.max)
 })
 
 test('long bar series retains earlier observations without treating empty groups as zero', () => {
