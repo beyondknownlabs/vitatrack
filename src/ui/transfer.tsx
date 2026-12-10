@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { Archive, FileJson2, HeartPulse, ShieldCheck, Upload, Download } from 'lucide-react'
 import { categories, defaultCategories } from '../core/apple-map'
+import { serveAppleFile } from '../core/apple-file'
 import { type ApplePreview } from '../core/apple'
 import { decryptBackup, makeBackup, dataset, planRestore, restoreBackup, type BackupData } from '../core/backup'
 import { db } from '../core/db'
-import { now, shiftDay, uid } from '../core/common'
+import { localDay, now, shiftDay, uid } from '../core/common'
 import { download } from '../core/reports'
 import { commitNutrition, MAX_NUTRITION_SIZE, parseNutrition, planNutrition, type NutritionPreview } from '../core/nutrition'
 import type { Settings } from '../core/model'
@@ -16,6 +17,7 @@ const toggle = (value: string, list: string[]) => list.includes(value) ? list.fi
 
 export function AppleImport({ settings }: { settings: Settings }) {
   const ref = useRef<Worker | null>(null)
+  const filePort = useRef<MessagePort | null>(null)
   const job = useRef('')
   const [enabled, setEnabled] = useState(defaultCategories)
   const [file, setFile] = useState<File>()
@@ -31,7 +33,12 @@ export function AppleImport({ settings }: { settings: Settings }) {
     if (ref.current) {
       const worker = ref.current
       worker.postMessage({ kind: 'cancel', id: job.current })
-      worker.onmessage = event => { if (event.data.kind === 'cancelled' || event.data.kind === 'error') worker.terminate() }
+      worker.onmessage = event => {
+        if (event.data.kind === 'cancelled' || event.data.kind === 'error') {
+          filePort.current?.close()
+          worker.terminate()
+        }
+      }
     }
   }, [])
   const start = () => {
@@ -44,15 +51,17 @@ export function AppleImport({ settings }: { settings: Settings }) {
     const worker = new Worker(new URL('../core/apple.worker.ts', import.meta.url), { type: 'module' })
     ref.current = worker
     worker.onerror = () => {
-      setError('Could not start the local import worker.')
+      filePort.current?.close()
+      setError('The import worker stopped before preview. Try importing a recent date range.')
       setWorking(false)
       worker.terminate()
       ref.current = null
     }
     worker.onmessage = ({ data }) => {
-      if (data.kind === 'progress') setStatus(data.stage + ' · ' + format(data.bytes / 1048576) + ' MiB XML')
-      if (data.kind === 'preview') { setPreview(data.preview); setStatus(''); setWorking(false) }
+      if (data.kind === 'progress') setStatus(data.stage + (data.total > 0 ? ' · ' + format(data.bytes / data.total * 100, 0) + '%' : '…'))
+      if (data.kind === 'preview') { filePort.current?.close(); setPreview(data.preview); setStatus(''); setWorking(false) }
       if (data.kind === 'error' || data.kind === 'committed' || data.kind === 'cancelled') {
+        filePort.current?.close()
         setError(data.kind === 'error' ? data.message : '')
         setStatus(data.kind === 'committed' ? format(data.added, 0) + ' records saved · ' + format(data.skipped, 0) + ' duplicates skipped' + (data.removed ? ' · ' + data.removed + ' absent records removed' : '') :
           data.kind === 'cancelled' ? 'Import cancelled.' : '')
@@ -62,7 +71,12 @@ export function AppleImport({ settings }: { settings: Settings }) {
         ref.current = null
       }
     }
-    worker.postMessage({ kind: 'read', file, id: job.current, options: { categories: enabled, zone: settings.zone, from, reconcile: reconcile && !!from && !!to, to: to ? shiftDay(to, 1) : '' } })
+    const channel = new MessageChannel()
+    filePort.current = channel.port1
+    serveAppleFile(channel.port1, file)
+    worker.postMessage({ kind: 'read', port: channel.port2, size: file.size, id: job.current,
+      options: { categories: enabled, zone: settings.zone, from, reconcile: reconcile && !!from && !!to, to: to ? shiftDay(to, 1) : '' } },
+    [channel.port2])
   }
   return <section className="card form-card">
     <h3><HeartPulse /> Apple Health ZIP or XML</h3>
@@ -71,6 +85,13 @@ export function AppleImport({ settings }: { settings: Settings }) {
     <fieldset disabled={working || !!preview}><legend>Categories</legend><div className="checks">
       {categories.map(category => <label key={category}><input type="checkbox" checked={enabled.includes(category)} onChange={() => setEnabled(toggle(category, enabled))} />{category}</label>)}
     </div></fieldset>
+    <div className="actions">
+      <button disabled={working || !!preview} onClick={() => {
+        const day = localDay(Date.now(), settings.zone)
+        setFrom(shiftDay(day, -7))
+        setTo(shiftDay(day, -1))
+      }}>Last 7 completed days</button>
+    </div>
     <div className="range apple-date-range">
       <label>From (optional)<input type="date" value={from} max={to || undefined} disabled={working || !!preview} onChange={event => setFrom(event.target.value)} /></label>
       <label>Through (optional)<input type="date" value={to} min={from || undefined} disabled={working || !!preview} onChange={event => setTo(event.target.value)} /></label>
@@ -83,7 +104,7 @@ export function AppleImport({ settings }: { settings: Settings }) {
     {preview && <>
       <div className="notice">
         <strong>{preview.added} candidates · {preview.duplicates} exact duplicates</strong>
-        <p>{preview.conflicts} possible revisions · {preview.overlaps} overlaps with existing data · {preview.invalid} invalid · {preview.unsupported} unsupported · {preview.excluded} excluded</p>
+        <p>{preview.conflicts} possible revisions · {preview.overlaps} likely overlaps · {preview.invalid} invalid · {preview.unsupported} unsupported · {preview.excluded} excluded</p>
         <p>{preview.from === undefined ? 'No eligible records' : new Date(preview.from).toLocaleDateString()} {preview.through !== undefined && '– ' + new Date(preview.through).toLocaleDateString()} · Estimated {format(preview.estimatedBytes / 1048576)} MiB normalized storage</p>
         <p>{preview.sources.length ? 'Sources · ' + preview.sources.join(', ') : ''}</p>
         <details><summary>Records by type</summary>{Object.entries(preview.counts).map(([key, count]) => <div key={key} className="wrap">{key} · {count}</div>)}</details>

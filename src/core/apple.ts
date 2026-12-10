@@ -1,9 +1,9 @@
-import { BlobReader, configure, ZipReader } from '@zip.js/zip.js/lib/zip-core-custom.js'
+import { Reader, configure, ZipReader } from '@zip.js/zip.js/lib/zip-core-custom.js'
 import { Inflate } from 'pako'
 import { SaxesParser } from 'saxes'
 import { appleDate, canonical, dayStart, digest, now, uid, validDate } from './common'
 import { cumulative, metrics, normalize, sleepStages } from './apple-map'
-import { dropStage, persistentStores, snapshot, type VitaDB } from './db'
+import { dropStage, persistentStores, snapshot, type Staged, type VitaDB } from './db'
 import type { Sample, Statistic } from './model'
 
 export const APPLE_LIMITS = {
@@ -21,6 +21,10 @@ export interface ApplePreview {
   staleLimited?: boolean; baselineImport?: string;
 }
 export type AppleProgress = (stage: string, bytes: number, total: number) => void
+export interface AppleSource {
+  size: number
+  read(offset: number, length: number): Promise<Uint8Array>
+}
 
 function duration(attributes: Attributes, elapsed: number) {
   return normalize(attributes.duration, attributes.durationUnit ?? 'min', 'min') ?? elapsed / 60_000
@@ -40,7 +44,7 @@ function stats(rows: Attributes[]) {
   })
 }
 
-async function adapt(raw: Raw, options: AppleOptions): Promise<Sample | 'invalid' | 'unsupported' | 'excluded'> {
+async function adapt(raw: Raw, options: AppleOptions, min: number, max: number): Promise<Sample | 'invalid' | 'unsupported' | 'excluded'> {
   const a = raw.attributes
   const type = raw.tag === 'Workout' ? a.workoutActivityType : raw.tag === 'ActivitySummary' ? 'ActivitySummary' : a.type
   if (!type) return 'invalid'
@@ -60,6 +64,9 @@ async function adapt(raw: Raw, options: AppleOptions): Promise<Sample | 'invalid
   const start = appleDate(originalStart)
   const end = appleDate(originalEnd)
   if (start === null || end === null || end < start || end - start > 7 * 86_400_000) return 'invalid'
+  const outside = summary ? (options.from && a.dateComponents < options.from) || (options.to && a.dateComponents >= options.to) :
+    (end > start ? end <= min : end < min) || start >= max
+  if (outside) return 'excluded'
   const source = a.sourceName?.slice(0, 256) || (summary ? 'Apple Activity Summary' : 'Unknown Apple source')
   const originalUnit = a.unit
   const originalValue = a.value
@@ -169,28 +176,40 @@ class AppleDeflateStream extends TransformStream<Uint8Array, Uint8Array> {
 
 configure({ chunkSize: 16 * 1024, DecompressionStreamFallback: AppleDeflateStream })
 
-class BoundedBlobReader extends BlobReader {
-  override readUint8Array(index: number, length: number) {
-    if (!Number.isSafeInteger(index) || !Number.isSafeInteger(length) || index < 0 || length < 0 || length > 8 * 1024 * 1024) {
+class BoundedReader extends Reader<AppleSource> {
+  constructor(private readonly source: AppleSource) {
+    super(source)
+    this.size = source.size
+  }
+
+  override async readUint8Array(index: number, length: number) {
+    if (!Number.isSafeInteger(index) || !Number.isSafeInteger(length) || index < 0 || length < 0 ||
+        length > 8 * 1024 * 1024 || index > this.size) {
       throw new Error('ZIP directory or read request exceeds the archive limit.')
     }
-    return super.readUint8Array(index, length)
+    const expected = Math.min(length, this.size - index)
+    if (!expected) return new Uint8Array()
+    const bytes = await this.source.read(index, expected)
+    if (bytes.byteLength !== expected) throw new Error('The selected file ended unexpectedly. Download or export it again.')
+    return bytes
   }
 }
 
-async function streamArchive(file: Blob, write: (part: Uint8Array) => Promise<void>, signal: AbortSignal) {
+async function streamArchive(file: AppleSource, write: (part: Uint8Array, total: number) => Promise<void>, signal: AbortSignal) {
   if (file.size > APPLE_LIMITS.fileBytes) throw new Error('File exceeds the 256 MiB import limit.')
-  const signature = new Uint8Array(await file.slice(0, 4).arrayBuffer())
+  if (!file.size) throw new Error('The selected file is empty.')
+  const input = new BoundedReader(file)
+  const signature = await input.readUint8Array(0, 4)
   if (signature[0] !== 0x50 || signature[1] !== 0x4b) {
     const chunkSize = 64 * 1024
     for (let offset = 0; offset < file.size; offset += chunkSize) {
       signal.throwIfAborted()
-      await write(new Uint8Array(await file.slice(offset, offset + chunkSize).arrayBuffer()))
+      await write(await input.readUint8Array(offset, chunkSize), file.size)
     }
     return
   }
 
-  const reader = new ZipReader(new BoundedBlobReader(file), { useWebWorkers: false })
+  const reader = new ZipReader(input, { useWebWorkers: false })
   try {
     let chosen: Awaited<ReturnType<typeof reader.getEntries>>[number] | undefined
     let entryCount = 0
@@ -216,7 +235,7 @@ async function streamArchive(file: Blob, write: (part: Uint8Array) => Promise<vo
       async write(part) {
         extracted += part.byteLength
         if (extracted > chosen!.uncompressedSize || extracted > APPLE_LIMITS.xmlBytes) throw new Error('ZIP size exceeds its declared bounds.')
-        await write(part)
+        await write(part, chosen!.uncompressedSize)
       },
     }), { signal, checkSignature: true, useWebWorkers: false, useCompressionStream: false })
     if (extracted !== chosen.uncompressedSize) throw new Error('ZIP content is incomplete.')
@@ -225,7 +244,7 @@ async function streamArchive(file: Blob, write: (part: Uint8Array) => Promise<vo
   }
 }
 
-export async function stageApple(database: VitaDB, file: Blob, options: AppleOptions, signal: AbortSignal, progress: AppleProgress = () => {}, id: string = uid()) {
+export async function stageApple(database: VitaDB, file: Blob | AppleSource, options: AppleOptions, signal: AbortSignal, progress: AppleProgress = () => {}, id: string = uid()) {
   const preview: ApplePreview = {
     id, counts: {}, sources: [], added: 0, duplicates: 0, conflicts: 0, overlaps: 0, invalid: 0,
     unsupported: 0, excluded: 0, estimatedBytes: 0,
@@ -239,9 +258,11 @@ export async function stageApple(database: VitaDB, file: Blob, options: AppleOpt
   const observedTypes = new Set<string>()
   const sourceType = (record: Sample) => JSON.stringify([record.source, record.device, record.type])
   if (options.reconcile) preview.baselineImport = (await database.imports.orderBy('at').last())?.id
-  const stageRecord = (key: string, sample: Sample) => database.stage.add({
-    key, batch: id, metric: sample.metric, start: sample.start, identity: sample.identity, sample: { ...sample, batch: id },
-  })
+  const hasPrior = (await database.samples.count()) > 0
+  const recentIdentities = new Set<string>()
+  const recentIntervals = new Map<string, { start: number; end: number }[]>()
+  const isInterval = (sample: Sample) => sample.end > sample.start &&
+    (cumulative.has(sample.metric) || sample.metric === 'sleep' || sample.metric === 'workout')
   const parser = new SaxesParser()
   let raw: Raw | undefined
   let rawStart = 0
@@ -293,49 +314,83 @@ export async function stageApple(database: VitaDB, file: Blob, options: AppleOpt
     candidates = []
     for (let offset = 0; offset < pending.length; offset += APPLE_LIMITS.batch) {
       signal.throwIfAborted()
-      const batch = await Promise.all(pending.slice(offset, offset + APPLE_LIMITS.batch).map(record => adapt(record, options)))
-      await database.transaction('rw', database.stage, database.journals, database.samples, async () => {
-        for (const sample of batch) {
-          if (typeof sample === 'string') { preview[sample]++; continue }
-          const outside = sample.summary ? (options.from && sample.summary.date < options.from) || (options.to && sample.summary.date >= options.to) :
-            (sample.end > sample.start ? sample.end <= min : sample.end < min) || sample.start >= max
-          if (outside) { preview.excluded++; continue }
-          const countsKey = sample.type.slice(0, 256)
-          if (Object.hasOwn(preview.counts, countsKey) || Object.keys(preview.counts).length < 250) {
-            const safeKey = /^[A-Za-z][A-Za-z0-9_ ]*$/.test(countsKey) ? countsKey : 'Other'
-            preview.counts[safeKey] = (Object.hasOwn(preview.counts, safeKey) ? preview.counts[safeKey] : 0) + 1
-          }
-          if (observedSources.size < 250) observedSources.add(sample.source)
-          preview.from = Math.min(preview.from ?? Infinity, sample.start)
-          preview.through = Math.max(preview.through ?? -Infinity, sample.end)
-          if (options.reconcile && observedTypes.size < 2000) observedTypes.add(sourceType(sample))
-          const key = id + ':' + sample.id
-          if (await database.stage.get(key)) { preview.duplicates++; continue }
-          if (await database.samples.get(sample.id)) {
-            if (options.reconcile) await stageRecord(key, sample)
-            preview.duplicates++
-            continue
-          }
-          const previous = await database.samples.where('identity').equals(sample.identity).first() ??
-            await database.stage.where('[batch+identity]').equals([id, sample.identity]).first()
-          if (previous) preview.conflicts++
-          if (!previous && (cumulative.has(sample.metric) || sample.metric === 'sleep' || sample.metric === 'workout') &&
-              (await database.samples.where('[metric+start]').between([sample.metric, sample.start - 7 * 86_400_000],
-                [sample.metric, sample.end], true, false).filter(row => row.end > sample.start).first() ||
-              await database.stage.where('[batch+metric+start]').between([id, sample.metric, sample.start - 7 * 86_400_000],
-                [id, sample.metric, sample.end], true, false).filter(row => row.sample.end > sample.start).first())) preview.overlaps++
-          await stageRecord(key, sample)
-          preview.estimatedBytes += canonical(sample).length * 2
-          if (preview.estimatedBytes > 768 * 1024 * 1024) throw new Error('The normalized dataset exceeds the import storage limit. Narrow the date range.')
-          preview.added++
+      const records = pending.slice(offset, offset + APPLE_LIMITS.batch)
+      const normalized: Awaited<ReturnType<typeof adapt>>[] = []
+      // Bound concurrent Web Crypto operations on mobile.
+      for (let i = 0; i < records.length; i += 32) {
+        signal.throwIfAborted()
+        normalized.push(...await Promise.all(records.slice(i, i + 32).map(record => adapt(record, options, min, max))))
+      }
+      const batch: Sample[] = []
+      for (const sample of normalized) {
+        if (typeof sample === 'string') { preview[sample]++; continue }
+        batch.push(sample)
+        const countsKey = sample.type.slice(0, 256)
+        if (Object.hasOwn(preview.counts, countsKey) || Object.keys(preview.counts).length < 250) {
+          const safeKey = /^[A-Za-z][A-Za-z0-9_ ]*$/.test(countsKey) ? countsKey : 'Other'
+          preview.counts[safeKey] = (Object.hasOwn(preview.counts, safeKey) ? preview.counts[safeKey] : 0) + 1
         }
+        if (observedSources.size < 250) observedSources.add(sample.source)
+        preview.from = Math.min(preview.from ?? Infinity, sample.start)
+        preview.through = Math.max(preview.through ?? -Infinity, sample.end)
+        if (options.reconcile && observedTypes.size < 2000) observedTypes.add(sourceType(sample))
+      }
+      if (!batch.length) continue
+      await database.transaction('rw', database.stage, database.journals, database.samples, async () => {
+        const ids = batch.map(sample => sample.id)
+        const keys = ids.map(key => id + ':' + key)
+        const [staged, stored] = await Promise.all([
+          database.stage.bulkGet(keys),
+          hasPrior ? database.samples.bulkGet(ids) : Promise.resolve([]),
+        ])
+        const storedIdentities = hasPrior ?
+          await database.samples.where('identity').anyOf([...new Set(batch.map(sample => sample.identity))]).uniqueKeys() : []
+        const knownIdentities = new Set(storedIdentities.filter(key => typeof key === 'string'))
+        const seenKeys = new Set<string>()
+        const additions: Staged[] = []
+        for (const [index, sample] of batch.entries()) {
+          const key = keys[index]
+          if (seenKeys.has(key) || staged[index]) { preview.duplicates++; continue }
+          seenKeys.add(key)
+          if (stored[index]) {
+            preview.duplicates++
+            if (!options.reconcile) continue
+          } else {
+            const previous = knownIdentities.has(sample.identity) || recentIdentities.has(sample.identity)
+            if (previous) preview.conflicts++
+            if (isInterval(sample)) {
+              const recent = recentIntervals.get(sample.metric) ?? []
+              const intersects = (row: { start: number; end: number }) => row.start < sample.end && row.end > sample.start
+              if (!previous && (recent.some(intersects) || (hasPrior &&
+                  (await database.samples.where('[metric+start]').between([sample.metric, sample.start - 7 * 86_400_000],
+                    [sample.metric, sample.end], true, false).reverse().limit(32).toArray()).some(intersects)))) preview.overlaps++
+              if (recent.length === 128) recent.shift()
+              recent.push({ start: sample.start, end: sample.end })
+              recentIntervals.set(sample.metric, recent)
+            }
+            preview.estimatedBytes += canonical(sample).length * 2
+            if (preview.estimatedBytes > 768 * 1024 * 1024) throw new Error('The normalized dataset exceeds the import storage limit. Narrow the date range.')
+            preview.added++
+          }
+          recentIdentities.add(sample.identity)
+          if (recentIdentities.size > 4096) recentIdentities.delete(recentIdentities.values().next().value!)
+          additions.push({ key, batch: id, metric: sample.metric, start: sample.start,
+            identity: sample.identity, sample: { ...sample, batch: id } })
+        }
+        await database.stage.bulkAdd(additions)
         await database.journals.put({ id, updated: Date.now(), status: 'parsing' })
       })
     }
   }
 
+  const source = 'read' in file ? file : {
+    size: file.size,
+    read: async (offset: number, length: number) => new Uint8Array(await file.slice(offset, offset + length).arrayBuffer()),
+  }
+  let reportedAt = 0
   try {
-    await streamArchive(file, async part => {
+    progress('Opening export', 0, 0)
+    await streamArchive(source, async (part, total) => {
       for (let offset = 0; offset < part.length; offset += 16 * 1024) {
         signal.throwIfAborted()
         const block = part.subarray(offset, offset + 16 * 1024)
@@ -347,7 +402,10 @@ export async function stageApple(database: VitaDB, file: Blob, options: AppleOpt
         }
         if (candidates.length >= APPLE_LIMITS.batch) await flush()
       }
-      progress('Reading and staging records', bytes, file.size)
+      if (bytes === total || Date.now() - reportedAt >= 180) {
+        progress('Reading and staging records', bytes, total)
+        reportedAt = Date.now()
+      }
     }, signal)
     parser.write(decoder.decode()).close()
     if (!seenRoot) throw new Error('No Apple Health data was found.')

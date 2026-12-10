@@ -1,7 +1,8 @@
 import { commitApple, stageApple, type AppleOptions, type ApplePreview } from './apple'
 import { db, dropStage } from './db'
+import { workerAppleSource } from './apple-file'
 
-type Command = { kind: 'read'; file: File; options: AppleOptions; id: string } |
+type Command = { kind: 'read'; port: MessagePort; size: number; options: AppleOptions; id: string } |
   { kind: 'commit'; preview: ApplePreview; removeMissing?: boolean } | { kind: 'cancel'; id: string }
 let cancellation = new AbortController()
 let operation: Promise<void> | undefined
@@ -13,17 +14,25 @@ function importError(error: unknown, saving: boolean) {
       return 'This device ran out of browser storage. Try a shorter date range or fewer categories.'
     case 'NotReadableError':
     case 'NotFoundError':
+    case 'InvalidStateError':
       return 'Safari could not read the selected file. Save or download it to On My iPhone in Files, then select it again.'
     case 'TransactionInactiveError':
     case 'AbortError':
     case 'DatabaseClosedError':
+    case 'UnknownError':
+    case 'InvalidAccessError':
       return 'Browser storage interrupted the import. Keep VitaTrack open and try a shorter date range.'
+    case 'EncodingError':
+      return 'The file could not be decoded as Apple Health XML. Select the original export.zip or its export.xml.'
     case 'TypeError':
     case 'DataError':
       return 'The browser could not process part of this export (' + name + '). In Files, tap the ZIP to extract it and try selecting export.xml.'
-    default:
-      return error instanceof Error && name === 'Error' ? error.message :
-        saving ? 'Could not save the staged export to browser storage.' : 'Could not read the export. Try a fresh local copy or the extracted export.xml.'
+    default: {
+      if (error instanceof Error && name === 'Error') return error.message
+      const code = typeof name === 'string' && /^[A-Za-z]{1,40}Error$/.test(name) ? ' (' + name + ')' : ''
+      return saving ? 'Could not save the staged export to browser storage' + code + '.' :
+        'Could not finish reading the export' + code + '. Your previous imports are still saved.'
+    }
   }
 }
 
@@ -40,7 +49,8 @@ self.onmessage = ({ data }: MessageEvent<Command>) => {
   operation = (async () => {
     try {
       if (data.kind === 'read') {
-        const preview = await stageApple(db, data.file, data.options, cancellation.signal,
+        const input = workerAppleSource(data.port, data.size, cancellation.signal)
+        const preview = await stageApple(db, input, data.options, cancellation.signal,
           (stage, bytes, total) => self.postMessage({ kind: 'progress', stage, bytes, total }), data.id)
         if (!cancellation.signal.aborted) self.postMessage({ kind: 'preview', preview })
       } else {
@@ -51,6 +61,8 @@ self.onmessage = ({ data }: MessageEvent<Command>) => {
       if (!cancellation.signal.aborted) {
         self.postMessage({ kind: 'error', message: importError(error, data.kind === 'commit') })
       }
+    } finally {
+      if (data.kind === 'read') data.port.close()
     }
   })()
 }

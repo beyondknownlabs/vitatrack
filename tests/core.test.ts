@@ -107,7 +107,9 @@ test('large synthetic XML and ZIP stream with cancellation before activation', (
   const start = Date.parse('2024-01-01T00:00:00Z')
   const rows = Array.from({ length: 12_000 }, (_, index) => {
     const time = new Date(start + index * 1000).toISOString()
-    return record('HeartRate', 'count/min', String(60 + index % 30), time, time)
+    if (index % 2) return record('HeartRate', 'count/min', String(60 + index % 30), time, time)
+    const end = new Date(start + (index + 1) * 1000).toISOString()
+    return record('StepCount', 'count', '2', time, end)
   })
   const file = new Blob([xml(rows.join('\n'))])
   assert.ok(file.size > 2_000_000)
@@ -121,6 +123,7 @@ test('large synthetic XML and ZIP stream with cancellation before activation', (
   const preview = await stageApple(db, archive, options, signal())
   console.log('Synthetic streaming fixture: ' + file.size + ' bytes XML, ' + archive.size + ' bytes ZIP.')
   assert.equal(preview.added, 12_000)
+  assert.equal(preview.overlaps, 0)
   assert.equal(await db.samples.count(), 0)
   const commit = await commitApple(db, preview, signal())
   assert.equal(commit.added, 12_000)
