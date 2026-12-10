@@ -75,6 +75,7 @@ try {
   await preview.waitFor()
   await page.getByRole('button', { name: 'Confirm Apple Health import', exact: true }).click()
   await page.getByText('1 records saved · 0 duplicates skipped').waitFor()
+  await page.getByLabel('Apple Health export').setInputFiles({ name: 'synthetic.zip', mimeType: 'application/zip', buffer: payload })
   await page.getByRole('button', { name: 'Preview import', exact: true }).click()
   await page.getByText('0 candidates · 1 exact duplicates').waitFor()
   await page.getByRole('button', { name: 'Cancel import', exact: true }).click()
