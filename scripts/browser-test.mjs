@@ -73,8 +73,21 @@ try {
   await page.getByRole('button', { name: 'Import Centre', exact: true }).click()
   await page.getByRole('button', { name: 'Resume pending import', exact: true }).click()
   await preview.waitFor()
+  await page.evaluate(() => {
+    window.appleSaveProgressShown = false
+    const observer = new MutationObserver(() => {
+      for (const node of document.querySelectorAll('[role=status]')) {
+        if (/Saving on this device · \d+%/.test(node.textContent)) {
+          window.appleSaveProgressShown = true
+          observer.disconnect()
+        }
+      }
+    })
+    observer.observe(document.body, { childList: true, subtree: true, characterData: true })
+  })
   await page.getByRole('button', { name: 'Confirm Apple Health import', exact: true }).click()
   await page.getByText('1 records saved · 0 duplicates skipped').waitFor()
+  assert.equal(await page.evaluate(() => window.appleSaveProgressShown), true)
   await page.getByLabel('Apple Health export').setInputFiles({ name: 'synthetic.zip', mimeType: 'application/zip', buffer: payload })
   await page.getByRole('button', { name: 'Preview import', exact: true }).click()
   await page.getByText('0 candidates · 1 exact duplicates').waitFor()

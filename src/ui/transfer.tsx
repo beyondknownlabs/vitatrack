@@ -30,6 +30,20 @@ export function AppleImport({ settings }: { settings: Settings }) {
   const [error, setError] = useState('')
   const [status, setStatus] = useState('')
   const [saveProgress, setSaveProgress] = useState<{ saved: number; total: number }>()
+  const [pausing, setPausing] = useState(false)
+  const lastProgress = useRef(0)
+  const [idleSeconds, setIdleSeconds] = useState(0)
+  const markProgress = () => {
+    lastProgress.current = performance.now()
+    setIdleSeconds(0)
+  }
+  useEffect(() => {
+    if (!working) return
+    const timer = window.setInterval(() => {
+      setIdleSeconds(Math.floor((performance.now() - lastProgress.current) / 1000))
+    }, 2000)
+    return () => window.clearInterval(timer)
+  }, [working])
   const { value: pending } = useData(async () => {
     const rows = await db.journals.where('status').anyOf('ready', 'committing').toArray()
     return rows.toSorted((a, b) => Number(b.status === 'committing') - Number(a.status === 'committing') || b.updated - a.updated)[0]
@@ -43,31 +57,41 @@ export function AppleImport({ settings }: { settings: Settings }) {
     setWorking(true)
     setRemoveMissing(false)
     setSaveProgress(undefined)
+    setPausing(false)
+    markProgress()
     setStatus(message)
     job.current = id
     const worker = new Worker(new URL('../core/apple.worker.ts', import.meta.url), { type: 'module' })
     ref.current = worker
     worker.onerror = () => {
       filePort.current?.close()
-      setError('The import worker stopped before preview. Try importing a recent date range.')
+      setError('The import worker stopped. Reopen any pending import to continue.')
+      setStatus('')
+      setSaveProgress(undefined)
+      setPreview(undefined)
+      setPausing(false)
       setWorking(false)
       worker.terminate()
       ref.current = null
     }
     worker.onmessage = ({ data }) => {
-      if (data.kind === 'progress') setStatus(data.stage + (data.total > 0 ? ' · ' + format(data.bytes / data.total * 100, 0) + '%' : '…'))
+      if (data.kind === 'progress') {
+        markProgress()
+        setStatus(data.stage + (data.total > 0 ? ' · ' + format(data.bytes / data.total * 100, 0) + '% read' : '…'))
+      }
       if (data.kind === 'saving') {
+        markProgress()
         setSaveProgress({ saved: data.saved, total: data.total })
-        setStatus(data.saved === data.total ? 'Finishing import…' : format(data.saved, 0) + ' of ' + format(data.total, 0) + ' records prepared')
       }
       if (data.kind === 'preview') { filePort.current?.close(); setPreview(data.preview); setStatus(''); setWorking(false) }
-      if (data.kind === 'error' || data.kind === 'committed' || data.kind === 'cancelled') {
+      if (data.kind === 'error' || data.kind === 'committed' || data.kind === 'cancelled' || data.kind === 'paused') {
         filePort.current?.close()
         setError(data.kind === 'error' ? data.message : '')
         setStatus(data.kind === 'committed' ? format(data.added, 0) + ' records saved · ' + format(data.skipped, 0) + ' duplicates skipped' + (data.removed ? ' · ' + data.removed + ' absent records removed' : '') :
-          data.kind === 'cancelled' ? 'Import cancelled.' : '')
+          data.kind === 'cancelled' ? 'Import cancelled.' : data.kind === 'paused' ? 'Save paused. You can resume without choosing the file again.' : '')
         setPreview(undefined)
         setSaveProgress(undefined)
+        setPausing(false)
         setWorking(false)
         worker.terminate()
         ref.current = null
@@ -85,6 +109,8 @@ export function AppleImport({ settings }: { settings: Settings }) {
       options: { categories: enabled, zone: settings.zone, from, reconcile: reconcile && !!from && !!to, to: to ? shiftDay(to, 1) : '' } },
     [channel.port2])
   }
+  const finish = saveProgress && saveProgress.saved === saveProgress.total
+  const percent = saveProgress && saveProgress.total > 0 ? Math.floor(saveProgress.saved / saveProgress.total * 100) : undefined
   return <section className="card form-card">
     <h3><HeartPulse /> Apple Health ZIP or XML</h3>
     <p>On iPhone, open Health, tap your profile, choose Export All Health Data, then save to Files. Select the ZIP or its export.xml here.</p>
@@ -118,8 +144,18 @@ export function AppleImport({ settings }: { settings: Settings }) {
     <label className="check"><input type="checkbox" disabled={working || !!preview || !from || !to} checked={reconcile && !!from && !!to}
       onChange={event => setReconcile(event.target.checked)} />Review absent previously imported records in this date range</label>
     <ErrorNote error={error} />
-    {status && <p className="notice" role="status">{status}</p>}
-    {saveProgress && saveProgress.total > 0 && <progress aria-label="Apple Health save progress" max={saveProgress.total} value={saveProgress.saved} />}
+    {saveProgress ? <div className="notice stack">
+      <div role="status">
+        <strong>{pausing ? 'Pausing save' : finish ? 'Finalizing local import' : 'Saving on this device'}{percent === undefined ? '' : ' · ' + percent + '%'}</strong>
+        <p>{format(saveProgress.saved, 0)} of {format(saveProgress.total, 0)} records prepared</p>
+      </div>
+      {saveProgress.total > 0 && <progress aria-label="Apple Health save progress" max={saveProgress.total} value={saveProgress.saved} />}
+      {idleSeconds >= 12 && !pausing && <p>No progress update for {idleSeconds} seconds. The current batch may still be saving.</p>}
+      <button disabled={pausing} onClick={() => {
+        setPausing(true)
+        ref.current?.postMessage({ kind: 'pause' })
+      }}>Pause save</button>
+    </div> : status && <p className="notice" role="status">{status}</p>}
     {!working && !preview && <button className="primary" disabled={!file || !enabled.length || (!!from && !!to && from > to)} onClick={start}><Upload size={18} /> Preview import</button>}
     {preview && <>
       <div className="notice">
@@ -138,12 +174,14 @@ export function AppleImport({ settings }: { settings: Settings }) {
         Remove these listed records after saving a local snapshot. Only choose this for a full authoritative export.</label>}
       <button className="primary" disabled={working} onClick={() => {
         if (removeMissing && !window.confirm('Remove the listed absent Apple Health records after taking a local snapshot?')) return
+        markProgress()
         setWorking(true)
-        setStatus('Preparing to save…')
+        const progress = pending?.id === preview.id ? pending.progress : undefined
+        setSaveProgress({ saved: progress?.processed ?? 0, total: progress?.total ?? preview.added })
         ref.current?.postMessage({ kind: 'commit', preview, removeMissing })
       }}>Confirm Apple Health import</button>
     </>}
-    {(working || preview) && <button className="secondary" onClick={() => { setStatus('Cancelling…'); ref.current?.postMessage({ kind: 'cancel', id: job.current }) }}>Cancel import</button>}
+    {!saveProgress && (working || preview) && <button className="secondary" onClick={() => { setStatus('Cancelling…'); ref.current?.postMessage({ kind: 'cancel', id: job.current }) }}>Cancel import</button>}
   </section>
 }
 

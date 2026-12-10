@@ -3,7 +3,7 @@ import { db, dropStage } from './db'
 import { workerAppleSource } from './apple-file'
 
 type Command = { kind: 'read'; port: MessagePort; size: number; options: AppleOptions; id: string } |
-  { kind: 'recover'; id: string } | { kind: 'commit'; preview: ApplePreview; removeMissing?: boolean } | { kind: 'cancel'; id: string }
+  { kind: 'recover'; id: string } | { kind: 'commit'; preview: ApplePreview; removeMissing?: boolean } | { kind: 'cancel'; id: string } | { kind: 'pause' }
 let cancellation = new AbortController()
 let operation: Promise<void> | undefined
 
@@ -37,6 +37,11 @@ function importError(error: unknown, saving: boolean) {
 }
 
 self.onmessage = ({ data }: MessageEvent<Command>) => {
+  if (data.kind === 'pause') {
+    cancellation.abort()
+    void operation?.then(() => self.postMessage({ kind: 'paused' }))
+    return
+  }
   if (data.kind === 'cancel') {
     cancellation.abort()
     void (operation ?? Promise.resolve()).then(async () => {
