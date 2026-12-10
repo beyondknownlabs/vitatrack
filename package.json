@@ -1,0 +1,40 @@
+{
+  "name": "vitatrack",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "schema": "node scripts/schema.mjs",
+    "prebuild": "npm run schema",
+    "build": "vite build && node scripts/offline.mjs",
+    "pretest": "npm run schema",
+    "test": "tsx --test tests/*.test.ts",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint src tests scripts",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@zip.js/zip.js": "2.25.1",
+    "ajv": "8.20.0",
+    "ajv-formats": "3.0.1",
+    "dexie": "4.4.7",
+    "lucide-react": "0.468.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "saxes": "6.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.4",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "5.2.0",
+    "eslint": "9.39.5",
+    "fake-indexeddb": "6.2.9",
+    "playwright": "1.65.2",
+    "tsx": "4.23.15",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.75.0",
+    "vite": "7.3.8"
+  }
+}

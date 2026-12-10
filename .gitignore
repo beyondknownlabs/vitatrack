@@ -1,0 +1,8 @@
+node_modules/
+dist/
+src/core/generated/
+*.vtbak
+*.zip
+*.xml
+test-results/
+.DS_Store
