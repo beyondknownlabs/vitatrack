@@ -2,7 +2,7 @@ import { commitApple, stageApple, type AppleOptions, type ApplePreview } from '.
 import { db, dropStage } from './db'
 
 type Command = { kind: 'read'; file: File; options: AppleOptions; id: string } |
-  { kind: 'commit'; preview: ApplePreview } | { kind: 'cancel'; id: string }
+  { kind: 'commit'; preview: ApplePreview; removeMissing?: boolean } | { kind: 'cancel'; id: string }
 let cancellation = new AbortController()
 let operation: Promise<void> | undefined
 
@@ -23,7 +23,7 @@ self.onmessage = ({ data }: MessageEvent<Command>) => {
           (stage, bytes, total) => self.postMessage({ kind: 'progress', stage, bytes, total }), data.id)
         if (!cancellation.signal.aborted) self.postMessage({ kind: 'preview', preview })
       } else {
-        const result = await commitApple(db, data.preview, cancellation.signal)
+        const result = await commitApple(db, data.preview, cancellation.signal, data.removeMissing)
         self.postMessage({ kind: 'committed', ...result })
       }
     } catch (error) {

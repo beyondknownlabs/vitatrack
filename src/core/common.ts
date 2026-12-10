@@ -64,3 +64,21 @@ export function appleDate(value?: string) {
   const timestamp = Date.parse(match[1] + 'T' + match[2] + offset)
   return Number.isFinite(timestamp) ? timestamp : null
 }
+
+export function zonedTime(timestamp: number, zone: string) {
+  return new Intl.DateTimeFormat('en-GB', { timeZone: zone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(timestamp)
+}
+
+export function instantFor(date: string, time: string, zone: string) {
+  if (!validDate(date) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) throw new Error('Enter a valid local date and time.')
+  const naive = Date.parse(date + 'T' + time + ':00Z')
+  const options = new Set<number>()
+  for (const step of [-2, -1, 0, 1, 2]) {
+    const sample = naive + step * 86_400_000
+    const visible = Date.parse(localDay(sample, zone) + 'T' + zonedTime(sample, zone) + ':00Z')
+    const possible = naive - (visible - sample)
+    if (localDay(possible, zone) === date && zonedTime(possible, zone) === time) options.add(possible)
+  }
+  if (options.size !== 1) throw new Error('This local time is skipped or repeated by a clock change. Choose an unambiguous time.')
+  return [...options][0]
+}

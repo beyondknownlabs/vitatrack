@@ -9,10 +9,13 @@
     "prebuild": "npm run schema",
     "build": "vite build && node scripts/offline.mjs",
     "pretest": "npm run schema",
-    "test": "tsx --test tests/*.test.ts",
+    "test": "node --import tsx --test --test-isolation=none tests/*.test.ts",
     "typecheck": "tsc --noEmit",
     "lint": "eslint src tests scripts",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "pretypecheck": "npm run schema",
+    "predev": "npm run schema",
+    "test:browser": "node scripts/browser-test.mjs"
   },
   "dependencies": {
     "@zip.js/zip.js": "2.25.1",

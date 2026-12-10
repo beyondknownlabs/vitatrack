@@ -1,0 +1,328 @@
+import 'fake-indexeddb/auto'
+import { readFile } from 'node:fs/promises'
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { BlobWriter, TextReader, ZipWriter } from '@zip.js/zip.js'
+import { VitaDB, defaults, readDataset } from '../src/core/db'
+import { appleDate, dayStart, instantFor, localDay, uid } from '../src/core/common'
+import { commitApple, stageApple } from '../src/core/apple'
+import { aggregateMetric, pearson, summarize, workoutHeart } from '../src/core/aggregate'
+import { decryptBackup, makeBackup, planRestore, restoreBackup, validateDataset } from '../src/core/backup'
+import { commitNutrition, exportDays, nutrientKeys, parseNutrition, planNutrition, recipeServing, subtotal, type Decisions } from '../src/core/nutrition'
+import { csvCell } from '../src/core/reports'
+import type { Envelope, Sample } from '../src/core/model'
+
+const fixtureText = await readFile(new URL('../docs/nutrition-example-v1.json', import.meta.url), 'utf8')
+const fixture: Envelope = JSON.parse(fixtureText)
+const consider: Decisions = { useIncoming: [], restore: [], keepComplete: false }
+const settings = { ...defaults, zone: 'Asia/Manila' }
+const stamp = '2026-12-10 08:00:00 +0800'
+const later = '2026-12-10 09:00:00 +0800'
+const signal = () => new AbortController().signal
+const options = { zone: settings.zone, categories: ['movement', 'workouts', 'energy', 'sleep', 'heart'] }
+const record = (type: string, unit: string, value: string, start = stamp, end = later, source = 'Synthetic Watch') =>
+  '<Record type="HKQuantityTypeIdentifier' + type + '" unit="' + unit + '" value="' + value + '" sourceName="' + source +
+  '" startDate="' + start + '" endDate="' + end + '"/>'
+const xml = (text: string) => '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE HealthData [<!ELEMENT HealthData ANY>]>\n<HealthData>' + text + '</HealthData>'
+const representative = xml([
+  record('StepCount', 'count', '540'), record('ActiveEnergyBurned', 'kJ', '418.4'), record('BasalEnergyBurned', 'kcal', '40'),
+  record('OxygenSaturation', 'fraction', '.97'), record('OxygenSaturation', '%', '96'), record('StepCount', 'kg', '3'),
+  record('DietaryWater', 'mL', '240'), record('UnsupportedSyntheticThing', 'count', '7'),
+  '<Workout workoutActivityType="HKWorkoutActivityTypePickleball" duration="60" durationUnit="min" startDate="' + stamp +
+    '" endDate="' + later + '" sourceName="Synthetic Watch" totalEnergyBurned="300" totalEnergyBurnedUnit="kcal" totalDistance="2" totalDistanceUnit="km">' +
+    '<WorkoutStatistics type="HKQuantityTypeIdentifierActiveEnergyBurned" sum="200" unit="kcal"/>' +
+    '<WorkoutStatistics type="HKQuantityTypeIdentifierHeartRate" average="130" maximum="160" unit="count/min"/></Workout>',
+  '<Workout workoutActivityType="HKWorkoutActivityTypeWalking" startDate="' + stamp + '" endDate="' + later +
+    '" sourceName="Synthetic Watch" totalDistance="0.5" totalDistanceUnit="mi" totalEnergyBurned="80" totalEnergyBurnedUnit="kcal"/>',
+  '<ActivitySummary dateComponents="2026-12-10" activeEnergyBurned="120" activeEnergyBurnedUnit="kcal" appleExerciseTime="35" appleStandHours="5"/>',
+].join('\n'))
+
+async function zip(path: string, content: string) {
+  const writer = new ZipWriter(new BlobWriter('application/zip'), { useWebWorkers: false })
+  await writer.add(path, new TextReader(content), { useWebWorkers: false })
+  return writer.close()
+}
+async function withDb(fn: (database: VitaDB) => Promise<void>) {
+  const db = new VitaDB('test-' + uid())
+  try { await fn(db) } finally { await db.delete() }
+}
+async function importNutrition(db: VitaDB, value: Envelope, choices = consider) {
+  const expected = await planNutrition(db, value)
+  return commitNutrition(db, value, expected, choices)
+}
+
+test('ZIP, older and newer workouts, units, source rules and duplicate reimport', () => withDb(async db => {
+  const archive = await zip('apple_health_export/export.xml', representative)
+  const preview = await stageApple(db, archive, options, signal())
+  assert.equal(preview.added, 8)
+  assert.equal(preview.invalid, 1)
+  assert.equal(preview.excluded, 1)
+  assert.equal(preview.unsupported, 1)
+  assert.equal(await db.samples.count(), 0)
+  await commitApple(db, preview, signal())
+  const stored = await db.samples.toArray()
+  assert.equal(stored.find(row => row.metric === 'steps')?.value, 540)
+  assert.ok(Math.abs(Number(stored.find(row => row.metric === 'active')?.value) - 100) < 1e-9)
+  assert.deepEqual(stored.filter(row => row.metric === 'oxygen').map(row => row.value).sort(), [96, 97])
+  const pickleball = stored.find(row => row.workout?.label === 'Pickleball')!
+  assert.equal(pickleball.workout?.activeKcal, 200)
+  assert.equal(pickleball.workout?.totalKcal, 300)
+  assert.equal(workoutHeart(pickleball, [], []).maximum, 160)
+  assert.equal(stored.find(row => row.workout?.label === 'Walking')?.workout?.distanceKm, .804672)
+  const day = summarize(stored, '2026-12-10', '2026-12-10', settings)['2026-12-10']
+  assert.equal(day.active.value, 120)
+  assert.equal(day.total.value, 160)
+  const again = await stageApple(db, new Blob([representative]), options, signal())
+  assert.equal(again.duplicates, 8)
+  assert.equal((await commitApple(db, again, signal())).added, 0)
+  assert.equal(await db.stage.count(), 0)
+}))
+
+test('malformed or unsafe archives and cancellation do not change committed data', () => withDb(async db => {
+  const initial = await stageApple(db, new Blob([xml(record('StepCount', 'count', '5'))]), options, signal())
+  await commitApple(db, initial, signal())
+  for (const payload of [
+    new Blob(['<HealthData><Record></HealthData>']),
+    new Blob(['<!DOCTYPE HealthData SYSTEM "https://invalid.example/test"><HealthData/>']),
+    new Blob(['<!DOCTYPE HealthData [<!ENTITY secret "synthetic">]><HealthData/>']),
+    new Blob(['<HealthData>' + ' '.repeat(131200) + '</HealthData>']),
+    new Blob([new Uint8Array([0x50, 0x4b, 3, 4, 1])]),
+    await zip('empty.txt', 'example'),
+  ]) {
+    await assert.rejects(stageApple(db, payload, options, signal()))
+    assert.equal(await db.stage.count(), 0)
+    assert.equal(await db.journals.count(), 0)
+  }
+  const controller = new AbortController()
+  controller.abort()
+  await assert.rejects(stageApple(db, new Blob([representative]), options, controller.signal))
+  const preview = await stageApple(db, new Blob([representative]), options, signal())
+  await assert.rejects(commitApple(db, preview, controller.signal))
+  assert.equal(await db.samples.count(), 1)
+  await commitApple(db, preview, signal())
+  assert.equal(await db.samples.count(), 9)
+}))
+
+test('large synthetic XML and ZIP stream with cancellation before activation', () => withDb(async db => {
+  const start = Date.parse('2024-01-01T00:00:00Z')
+  const rows = Array.from({ length: 12_000 }, (_, index) => {
+    const time = new Date(start + index * 1000).toISOString()
+    return record('HeartRate', 'count/min', String(60 + index % 30), time, time)
+  })
+  const file = new Blob([xml(rows.join('\n'))])
+  assert.ok(file.size > 2_000_000)
+  const controller = new AbortController()
+  await assert.rejects(stageApple(db, file, options, controller.signal, (_stage, processed) => {
+    if (processed >= 120_000) controller.abort()
+  }))
+  assert.equal(await db.samples.count(), 0)
+  assert.equal(await db.stage.count(), 0)
+  const archive = await zip('apple_health_export/export.xml', await file.text())
+  const preview = await stageApple(db, archive, options, signal())
+  console.log('Synthetic streaming fixture: ' + file.size + ' bytes XML, ' + archive.size + ' bytes ZIP.')
+  assert.equal(preview.added, 12_000)
+  assert.equal(await db.samples.count(), 0)
+  const commit = await commitApple(db, preview, signal())
+  assert.equal(commit.added, 12_000)
+}))
+
+test('interval selection, sleep wake day, missing coverage, and DST transitions', async () => withDb(async db => {
+  const preview = await stageApple(db, new Blob([xml([
+    record('StepCount', 'count', '60', '2026-12-09 23:30:00 +0800', '2026-12-10 00:30:00 +0800', 'Phone'),
+    record('StepCount', 'count', '40', '2026-12-10 00:00:00 +0800', '2026-12-10 00:15:00 +0800', 'Watch'),
+    '<Record type="HKCategoryTypeIdentifierSleepAnalysis" value="HKCategoryValueSleepAnalysisAsleep" sourceName="Phone" startDate="2026-12-09 23:00:00 +0800" endDate="2026-12-10 06:00:00 +0800"/>',
+    '<Record type="HKCategoryTypeIdentifierSleepAnalysis" value="HKCategoryValueSleepAnalysisAsleepREM" sourceName="Watch" startDate="2026-12-10 01:00:00 +0800" endDate="2026-12-10 02:00:00 +0800"/>',
+  ].join('\n'))]), options, signal())
+  assert.equal(preview.overlaps, 2)
+  await commitApple(db, preview, signal())
+  const rows = await db.samples.toArray()
+  const daily = summarize(rows, '2026-12-09', '2026-12-11', { ...settings, priorities: { steps: ['Watch', 'Phone'], sleep: ['Watch'] } })
+  assert.equal(daily['2026-12-09'].steps.value, 30)
+  assert.equal(daily['2026-12-10'].steps.value, 55)
+  assert.equal(daily['2026-12-10'].steps.estimated, true)
+  assert.equal(daily['2026-12-10'].sleep.value, 420)
+  assert.equal(daily['2026-12-10']['sleep:rem'].value, 60)
+  assert.equal(daily['2026-12-09'].sleep, undefined)
+  assert.equal(daily['2026-12-09'].sleepCalendar.value, 60)
+  assert.equal(daily['2026-12-10'].sleepCalendar.value, 360)
+  assert.equal(daily['2026-12-11'].steps, undefined)
+  const spring = dayStart('2026-03-09', 'America/New_York') - dayStart('2026-03-08', 'America/New_York')
+  const fall = dayStart('2026-11-02', 'America/New_York') - dayStart('2026-11-01', 'America/New_York')
+  assert.equal(spring / 3_600_000, 23)
+  assert.equal(fall / 3_600_000, 25)
+  assert.throws(() => instantFor('2026-11-01', '01:30', 'America/New_York'))
+  assert.equal(localDay(instantFor('2026-03-08', '03:15', 'America/New_York'), 'America/New_York'), '2026-03-08')
+  assert.equal(appleDate('2026-02-30 10:00:00 +0800'), null)
+}))
+
+test('discrete samples and workout heart matching keep gaps and coverage visible', () => {
+  const start = Date.parse(stamp)
+  const sample = (id: string, added: number, value: number, source = 'Watch'): Sample => ({
+    id, identity: id, type: 'HKQuantityTypeIdentifierHeartRate', metric: 'heartRate', start: start + added, end: start + added, value, source, unit: 'bpm',
+    originalStart: stamp, originalEnd: stamp,
+  })
+  const rows = [sample('a', 0, 100), sample('b', 30_000, 120), sample('c', 120_000, 130), sample('d', 130_000, 220, 'Phone')]
+  const workout = { ...rows[0], metric: 'workout', end: start + 180_000, value: 3 }
+  const heart = workoutHeart(workout, rows, [110, 150])
+  assert.equal(heart.points.length, 3)
+  assert.equal(heart.maximum, 130)
+  assert.equal(heart.zoneMinutes[0], .5)
+  assert.equal(heart.coverage, 1 / 6)
+  assert.equal(aggregateMetric(rows.slice(0, 3), start, workout.end)?.samples, 3)
+})
+
+test('official fixture and schema constraints including fences, time zones, range and rejected entries', () => {
+  const result = parseNutrition('```json\n' + fixtureText + '\n```')
+  assert.deepEqual(result.value, fixture)
+  assert.deepEqual(result.rejected, [])
+  assert.equal(nutrientKeys.length, 42)
+  for (const mutate of [
+    (copy: Envelope) => { copy.timeZone = 'Unknown/Place' },
+    (copy: Envelope) => { copy.days[0].date = '2026-02-30' },
+    (copy: Envelope) => { copy.days.push(copy.days[0]) },
+    (copy: Envelope) => { copy.days[0].deletedEntries = [{ id: copy.days[0].entries[0].id, revision: 2 }] },
+    (copy: Envelope) => { (copy as { schemaVersion: string }).schemaVersion = '2.0.0' },
+  ]) {
+    const copy = structuredClone(fixture)
+    mutate(copy)
+    assert.throws(() => parseNutrition(JSON.stringify(copy)))
+  }
+  const copy = structuredClone(fixture)
+  copy.days[0].entries[0].quantity.amount = 0
+  copy.days[0].entries[1].nutrientOverrides = { energyKcal: { method: 'test', sourceIndex: 3 } }
+  const invalid = parseNutrition(JSON.stringify(copy))
+  assert.equal(invalid.rejected.length, 2)
+  assert.equal(invalid.value.days[0].entries.length, 0)
+})
+
+test('nutrition revisions, new day batches, conflicts, tombstones, moved IDs and completeness', () => withDb(async db => {
+  assert.equal(await importNutrition(db, fixture), 2)
+  assert.equal(await importNutrition(db, fixture), 0)
+  const copy = structuredClone(fixture)
+  copy.days[0].status = 'complete'
+  copy.days[0].revision++
+  const entry = copy.days[0].entries[0]
+  entry.nutrients.energyKcal = 170
+  const plan = await planNutrition(db, copy)
+  assert.equal(plan.rows[0].status, 'conflict')
+  await commitNutrition(db, copy, plan, { ...consider, useIncoming: ['item:' + entry.id], keepComplete: true })
+  assert.equal((await db.items.get(entry.id))?.entry?.nutrients.energyKcal, 170)
+  const newer = structuredClone(copy)
+  newer.days[0].entries.shift()
+  newer.days.push({ date: '2026-12-11', revision: 1, status: 'partial', entries: [{ ...entry, revision: 3 }], deletedEntries: [] })
+  await importNutrition(db, newer)
+  assert.equal((await db.items.get(entry.id))?.date, '2026-12-11')
+  assert.equal((await db.days.get('2026-12-10'))?.status, 'partial')
+  const del = structuredClone(newer)
+  del.days[1].entries = []
+  del.days[1].deletedEntries = [{ id: entry.id, revision: 4 }]
+  await importNutrition(db, del)
+  assert.equal((await db.items.get(entry.id))?.deleted?.revision, 4)
+  await importNutrition(db, newer)
+  assert.equal((await db.items.get(entry.id))?.deleted?.revision, 4)
+  const restored = structuredClone(newer)
+  restored.days[1].entries[0].revision = 5
+  await importNutrition(db, restored)
+  assert.ok((await db.items.get(entry.id))?.deleted)
+  await importNutrition(db, restored, { ...consider, restore: [entry.id] })
+  assert.equal((await exportDays(db, settings.zone, '2026-12-10', '2026-12-11')).days[1].entries[0].id, entry.id)
+  const newerPlan = await planNutrition(db, restored)
+  await db.items.update(entry.id, { revision: 6 })
+  await assert.rejects(commitNutrition(db, restored, newerPlan, consider), /changed/)
+}))
+
+test('legitimate repeated meals, zeros, unknowns, recipe snapshot, safe CSV and correlation guards', () => withDb(async db => {
+  const first = fixture.days[0].entries[0]
+  const second = fixture.days[0].entries[1]
+  assert.deepEqual(subtotal([first, second], 'energyKcal'), { value: 155, known: 2, total: 2 })
+  assert.deepEqual(subtotal([first, second], 'vitaminDMcg'), { value: null, known: 0, total: 2 })
+  assert.equal(subtotal([first], 'fiberG').value, 0)
+  const recipe = { id: 'demo-recipe', revision: 1, name: 'Synthetic recipe', servings: 2, ingredients: [first, second] }
+  const served = recipeServing(recipe, .5)
+  assert.equal(served.nutrients.energyKcal, 38.75)
+  assert.equal(served.nutrients.vitaminDMcg, null)
+  assert.equal(served.sources[0].referenceId, 'demo-recipe:1')
+  assert.notEqual(served.id, recipeServing({ ...recipe, revision: 2 }, .5).id)
+  await importNutrition(db, fixture)
+  const repeat = structuredClone(fixture)
+  repeat.days[0].entries[0].id = 'another-synthetic-egg'
+  const plan = await planNutrition(db, repeat)
+  assert.equal(plan.rows[0].possibleDuplicate, true)
+  await commitNutrition(db, repeat, plan, consider)
+  assert.equal(await db.items.count(), 3)
+  assert.equal(pearson(Array(14).fill([1, 1])).r, null)
+  assert.equal(pearson([[1,3],[2,6]], 3).r, null)
+  assert.equal(pearson(Array.from({ length: 14 }, (_, i) => [i, -i])).r, -1)
+  assert.equal(csvCell(' =cmd(1)'), '"\' =cmd(1)"')
+  assert.equal(csvCell('A,"B"'), '"A,""B"""')
+}))
+
+test('encrypted backup authenticates header and ciphertext, restores atomically, and merges idempotently', () => withDb(async source => {
+  await importNutrition(source, fixture)
+  await source.settings.add({ ...settings, hydration: 'apple' })
+  const pass = 'synthetic passphrase only'
+  const file = await makeBackup(source, pass)
+  const data = await decryptBackup(file, pass)
+  assert.equal(data.counts.items, 2)
+  await assert.rejects(decryptBackup(file, 'synthetic wrong passphrase'), /authentication/)
+  await assert.rejects(decryptBackup(file.slice(0, file.size - 1), pass), /header/)
+  const bytes = new Uint8Array(await file.arrayBuffer())
+  const original = bytes.slice()
+  bytes[bytes.length - 1] ^= 255
+  await assert.rejects(decryptBackup(new Blob([bytes]), pass), /authentication/)
+  const header = new TextDecoder().decode(original.slice(0, original.indexOf(10) + 1))
+  const tail = original.slice(header.length)
+  await assert.rejects(decryptBackup(new Blob([header.replace('600000', '600001'), tail]), pass), /authentication/)
+  await assert.rejects(decryptBackup(new Blob([header.replace('600000', '999999'), tail.slice(8), tail.slice(0, 8)]), pass), /authentication/)
+  await assert.rejects(decryptBackup(new Blob([header.replace('"version":1', '"version":2'), tail]), pass), /unsupported/)
+  assert.throws(() => validateDataset({ ...data, version: 2 }), /version/)
+  await withDb(async db => {
+    const preview = await planRestore(db, data)
+    assert.equal(await restoreBackup(db, data, 'merge', { expected: preview }), 5)
+    assert.equal(await restoreBackup(db, data, 'merge'), 0)
+    assert.equal(await db.items.count(), 2)
+    await assert.rejects(restoreBackup(db, data, 'replace'), /Confirm/)
+    const controller = new AbortController()
+    controller.abort()
+    const before = await readDataset(db)
+    await assert.rejects(restoreBackup(db, data, 'replace', { confirmed: true, signal: controller.signal }))
+    assert.deepEqual(await readDataset(db), before)
+    await restoreBackup(db, data, 'replace', { confirmed: true })
+    assert.equal(await db.snapshots.count(), 1)
+    assert.equal((await db.settings.get('preferences'))?.hydration, 'apple')
+  })
+}))
+
+test('opt-in reconciliation previews absent Apple records and preserves manual and diary data', () => withDb(async db => {
+  const first = record('StepCount', 'count', '10')
+  const second = record('StepCount', 'count', '20', later, '2026-12-10 10:00:00 +0800')
+  const imported = await stageApple(db, new Blob([xml(first + second)]), options, signal())
+  await commitApple(db, imported, signal())
+  await importNutrition(db, fixture)
+  const settings = { ...options, from: '2026-12-10', to: '2026-12-11', reconcile: true }
+  const conservative = await stageApple(db, new Blob([xml(first)]), settings, signal())
+  assert.equal(conservative.stale?.length, 1)
+  assert.equal(conservative.duplicates, 1)
+  assert.equal((await commitApple(db, conservative, signal())).removed, 0)
+  const correction = await stageApple(db, new Blob([xml(first)]), settings, signal())
+  const committed = await commitApple(db, correction, signal(), true)
+  assert.equal(committed.removed, 1)
+  assert.equal(committed.skipped, 1)
+  assert.equal(await db.samples.count(), 1)
+  assert.equal(await db.items.count(), 2)
+  assert.equal(await db.snapshots.count(), 1)
+}))
+
+test('failed snapshot quota leaves the existing dataset intact during replacement', () => withDb(async db => {
+  await importNutrition(db, fixture)
+  const data = await decryptBackup(await makeBackup(db, 'synthetic quota password'), 'synthetic quota password')
+  const original = await readDataset(db)
+  const table = db.snapshots
+  const add = table.add
+  table.add = () => { throw new DOMException('Synthetic quota failure', 'QuotaExceededError') }
+  try {
+    await assert.rejects(restoreBackup(db, data, 'replace', { confirmed: true }), { name: 'QuotaExceededError' })
+  } finally { table.add = add }
+  assert.deepEqual(await readDataset(db), original)
+  assert.equal(await db.snapshots.count(), 0)
+}))

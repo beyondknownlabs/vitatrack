@@ -4,7 +4,7 @@ import type { Annotation, Audit, CheckIn, DayMeta, Favourite, Goal, ImportLog, I
 
 export const persistentStores = ['samples', 'items', 'days', 'imports', 'settings', 'annotations', 'workouts', 'checkins', 'recipes', 'favourites', 'goals', 'audit'] as const
 export type StoreName = typeof persistentStores[number]
-export interface Staged { key: string; batch: string; sample: Sample }
+export interface Staged { key: string; batch: string; metric: string; start: number; identity: string; sample: Sample }
 interface Journal { id: string; updated: number; status: 'parsing' | 'ready' }
 interface Snapshot { id: string; at: string; data: Record<StoreName, unknown[]> }
 
@@ -32,7 +32,7 @@ export class VitaDB extends Dexie {
       items: '&id, date', days: '&date', imports: '&id, at', settings: '&id',
       annotations: '&id', workouts: '&id, start', checkins: '&id, date',
       recipes: '&storageKey, id', favourites: '&id', goals: '&id, [metric+date]',
-      audit: '&id, at', stage: '&key, batch', journals: '&id, updated', snapshots: '&id, at',
+      audit: '&id, at', stage: '&key, batch, [batch+metric+start], [batch+identity]', journals: '&id, updated', snapshots: '&id, at',
     })
   }
 }
@@ -56,8 +56,21 @@ export async function cleanupStages(database: VitaDB) {
   for (const id of stale) await dropStage(database, id)
 }
 
+export const DATASET_BYTES_LIMIT = 32 * 1024 * 1024
 export async function readDataset(database: VitaDB) {
-  return Object.fromEntries(await Promise.all(persistentStores.map(async name => [name, await database.table(name).toArray()]))) as Record<StoreName, unknown[]>
+  const encoder = new TextEncoder()
+  let size = 4096
+  const data = {} as Record<StoreName, unknown[]>
+  for (const name of persistentStores) {
+    const rows: unknown[] = []
+    await database.table(name).toCollection().each(row => {
+      size += encoder.encode(JSON.stringify(row)).length + 1
+      if (size > DATASET_BYTES_LIMIT) throw new Error('The local dataset exceeds the 32 MiB backup and snapshot limit.')
+      rows.push(row)
+    })
+    data[name] = rows
+  }
+  return data
 }
 
 export async function snapshot(database: VitaDB) {
